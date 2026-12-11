@@ -35,8 +35,22 @@ public:
     }
 
     py::array_t<float> render_notes(float duration_sec) {
-        uint32_t n_samples = static_cast<uint32_t>(duration_sec * sample_rate_);
-        return render(static_cast<uint16_t>(n_samples));
+        uint32_t total = duration_sec > 0.0f ? static_cast<uint32_t>(duration_sec * sample_rate_) : 0;
+        py::array_t<float> result(static_cast<py::ssize_t>(total));
+        py::buffer_info buf = result.request();
+        float* ptr = static_cast<float*>(buf.ptr);
+
+        // render() is limited to uint16_t samples per call, so render
+        // long durations in chunks (also a multiple of the engine
+        // block size _N_, see Dexed::getSamples)
+        const uint32_t chunk = 32768;
+        for (uint32_t off = 0; off < total; off += chunk) {
+            uint32_t n = total - off;
+            if (n > chunk)
+                n = chunk;
+            dexed_.getSamples(ptr + off, static_cast<uint16_t>(n));
+        }
+        return result;
     }
 
     void keydown(uint8_t pitch, uint8_t velocity = 100) {

@@ -7,8 +7,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-import sounddevice as sd
-import soundfile as sf
 
 from ._synth_dexed import (
     DexedSynth,
@@ -17,6 +15,21 @@ from ._synth_dexed import (
     ENGINE_OPL,
     VOICE_SIZE,
 )
+
+# sounddevice (PortAudio) and soundfile (libsndfile) depend on system
+# libraries that may be missing. Keep both imports optional: rendering
+# to numpy arrays and the stdlib based WAV export below work without
+# them; only real-time playback and the soundfile fast path need the
+# libraries.
+try:
+    import sounddevice as sd
+except (ImportError, OSError) as _sounddevice_import_error:
+    sd = None
+
+try:
+    import soundfile as sf
+except (ImportError, OSError) as _soundfile_import_error:
+    sf = None
 
 __all__ = [
     "Dexed",
@@ -139,7 +152,15 @@ class Dexed:
         """
         path = Path(path)
         audio_int16 = np.clip(audio * 32767, -32768, 32767).astype(np.int16)
-        sf.write(str(path), audio_int16, self._sample_rate, subtype="PCM_16")
+        if sf is not None:
+            sf.write(str(path), audio_int16, self._sample_rate, subtype="PCM_16")
+        else:
+            # stdlib fallback: same 16 bit PCM output, no libsndfile needed
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(self._sample_rate)
+                wf.writeframes(audio_int16.tobytes())
 
     def render_and_save(self, duration: float, path: str | Path) -> None:
         """Render *duration* seconds of currently loaded voice and save to WAV."""
@@ -156,6 +177,12 @@ class Dexed:
         After calling this, use :meth:`keydown` / :meth:`keyup` to play notes
         and audio will be rendered and played in real time.
         """
+        if sd is None:
+            raise RuntimeError(
+                "real-time playback needs the sounddevice module and the "
+                "PortAudio library (Debian/Ubuntu: sudo apt install "
+                f"libportaudio2); original error: {_sounddevice_import_error}"
+            )
 
         def callback(outdata: NDArray[np.float32], frames: int, time_info, status) -> None:
             if status:

@@ -287,9 +287,9 @@ def write_wav(path: str, samples: np.ndarray) -> None:
 def play(samples: np.ndarray) -> None:
     try:
         import sounddevice
-    except ImportError:
-        print("sounddevice is not installed - skipping playback "
-              "(pip install sounddevice)")
+    except (ImportError, OSError):
+        print("sounddevice/PortAudio not available - skipping playback "
+              "(Debian/Ubuntu: sudo apt install libportaudio2)")
         return
     print(f"playing {len(samples) / SAMPLE_RATE:.1f} s ...")
     sounddevice.play(samples, SAMPLE_RATE, blocking=True)
