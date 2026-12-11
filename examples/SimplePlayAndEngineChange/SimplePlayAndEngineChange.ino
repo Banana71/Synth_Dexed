@@ -1,5 +1,5 @@
 #include <Audio.h>
-#include "synth_dexed.h"
+#include <synth_dexed.h>
 
 uint8_t test_sysex[][156] = {
   {

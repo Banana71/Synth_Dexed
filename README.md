@@ -40,6 +40,19 @@ builds the `SimplePlay` example directly from the library sources:
 To build the other example, set
 `src_dir = examples/SimplePlayAndEngineChange` in `platformio.ini`.
 
+## Python bindings
+
+A pybind11-based Python package lives in `python/`. It runs the same
+engine natively on Linux/x86_64 with WAV export and optional real-time
+playback:
+
+    cd python
+    pip install -e .[dev]
+    python -m synth_dexed.demo            # renders demo.wav (~60 s)
+    python -m synth_dexed.demo --play    # play it, too
+
+See `python/synth_dexed/demo.py` for a tour of the API.
+
 ## API
 
     AudioSynthDexed(uint8_t max_notes, uint16_t sample_rate);

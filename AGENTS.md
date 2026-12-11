@@ -11,9 +11,11 @@ A Python package with bindings (`python/synth_dexed/`) provides native x86_64/Li
 - **No lint/typecheck.** C++ codebase targeting embedded Teensy platform.
 
 ### Python development
-- Install dev dependencies: `pip install -e .[dev]`
-- Run example: `python -m synth_dexed.example --wav out.wav --play`
-- Build wheel: `pip wheel . --no-deps -w dist/`
+- Install dev dependencies: `cd python && pip install -e .[dev]`
+- Run the demo: `python -m synth_dexed.demo` (options: `-o out.wav`, `--play`, `--engine MKI`, `--section filter`). It renders ~60 s showcasing voices, engines, the Q24 filter sweep, compressor, pitch bend, sustain and transpose.
+- Build wheel: `cd python && pip wheel . --no-deps -w dist/`
+- **Engine quirk:** after `load_voice()` / `load_init_voice()` / `refresh_voice()`, let the synth `render()` once before the first `keydown()` — the pending voice refresh resets running voices to EG segment 2 and would kill the attack phase. `prepare_voice()` in `synth_dexed/demo.py` shows the pattern. (On hardware the audio ISR provides this gap naturally.)
+- Note: the raw `DexedSynth` binding and the high-level `Dexed` wrapper (python/synth_dexed/__init__.py) are separate layers; the wrapper adds `save_wav`, streams, list/bytes handling for `load_voice` and delegates the rest via `__getattr__`.
 
 ## Architecture
 

@@ -1,5 +1,5 @@
 #include <Audio.h>
-#include "synth_dexed.h"
+#include <synth_dexed.h>
 #include "banks.h"
 
 AudioSynthDexed          dexed(4, DEXED_SAMPLE_RATE); // 4 voices max
