@@ -89,3 +89,7 @@ dkms.conf
 # ---> PlatformIO
 .pio/
 
+# ---> Python
+__pycache__/
+*.py[cod]
+
