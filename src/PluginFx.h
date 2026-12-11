@@ -22,44 +22,53 @@
 
 #include "stdint.h"
 #include "synth.h"
+#include "q24_math.h"
+
+// The filter is processed entirely in Q24 fixed point (see q24_math.h)
+// so no floating point unit is required. The public interface keeps the
+// float parameters of the original API; they are converted on the bit
+// level once per block. Audio headroom is +/-128, which is more than
+// 30x the normal signal range of the engine.
 
 class PluginFx {
-    float s1, s2, s3, s4;
-    float sampleRate;
-    float sampleRateInv;
-    float d, c;
-    float R24;
-    float rcor24, rcor24Inv;
-    float bright;
+    // filter states
+    q24_t s1, s2, s3, s4;
+    q24_t c, d;
 
     // 24 db multimode
-    float mm;
-    float mmt;
+    q24_t mm;
+    q24_t mmt;
     int32_t mmch;
-    inline float NR24(float sample, float g, float lpc);
 
-    // preprocess values taken the UI
-    float rCutoff;
-    float rReso;
-    float rGain;
+    inline q24_t NR24(q24_t sample);
+
+    // preprocessed resonance value
+    q24_t R24;
+    q24_t rcor24, rcor24Inv;
+
+    // coefficients derived from Cutoff/Reso, updated only when they change
+    q24_t rCutoff;   // tan(...) = g
+    q24_t lpc;       // g/(1+g)
+    q24_t k1, k2, k3, k4;  // lpc^3*ml, lpc^2*ml, lpc*ml, ml
+    q24_t nr_fb_inv; // 1/(1 + R24*lpc^4)
+    q24_t out_comp;  // 1 + R24*0.45
+
+    // init time constants
+    q24_t bright_lpc;         // "bright" one-pole coefficient
+    q24_t dc_lpc;             // 15 Hz one-pole coefficient (DC remover)
+    q24_t fx_min_x, fx_range_x;  // cutoff mapping: pi*60/fs, pi*18940/fs
+
+    q24_t dc_r;
+    q24_t dc_id;
+    q24_t dc_od;
+
+    q24_t ramp_dt;
+    q24_t aGainQ;             // ramped gain (Q24 mirror of the public aGain)
 
     // thread values; if these are different from the UI,
     // it needs to be recalculated.
-    float pReso;
-    float pCutoff;
-    float pGain;
-
-    // I am still keeping the 2pole w/multimode filter
-    inline float NR(float sample, float g);
-    bool bandPassSw;
-    float rcor, rcorInv;
-    int32_t R;
-
-    float dc_id;
-    float dc_od;
-    float dc_r;
-
-    float ramp_dt;
+    q24_t pReso;
+    q24_t pCutoff;
 
   public:
     PluginFx();

@@ -35,11 +35,14 @@ void Exp2::init() {
 
   initDone = true;
 
-  FRAC_NUM inc = exp2(1.0 / EXP2_N_SAMPLES);
-  FRAC_NUM y = 1 << 30;
+  // Each entry is computed directly instead of accumulating float
+  // multiplications ("y *= inc"), which drifted up to ~2e-5 relative
+  // towards the end of the table. That error shows up amplified in
+  // one-pole coefficients close to 1 (attack/release time constants)
+  // wherever Exp2::lookup() is used for values slightly below 1.0.
   for (int i = 0; i < EXP2_N_SAMPLES; i++) {
+    double y = pow(2.0, i * (1.0 / EXP2_N_SAMPLES)) * (1 << 30);
     exp2tab[(i << 1) + 1] = (int32_t)floor(y + 0.5);
-    y *= inc;
   }
   for (int i = 0; i < EXP2_N_SAMPLES - 1; i++) {
     exp2tab[i << 1] = exp2tab[(i << 1) + 3] - exp2tab[(i << 1) + 1];

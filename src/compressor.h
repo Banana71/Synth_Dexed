@@ -9,6 +9,11 @@
 
    This processes a single stream fo audio data (ie, it is mono)
 
+   Ported to integer only Q24 fixed point math (q24_math.h) so it runs
+   on CPUs without an FPU: level detection, dB conversion and gain
+   smoothing are all done with lookup tables and integer arithmetic.
+   The public API keeps the float parameters of the original code.
+
    MIT License.  use at your own risk.
 */
 
@@ -17,10 +22,9 @@
 
 #ifndef TEENSYDUINO
 
-#include <algorithm>
 #include <inttypes.h>
-#include <arm_math.h> //ARM DSP extensions.  https://www.keil.com/pack/doc/CMSIS/DSP/html/index.html
-#include "synth.h"
+#include <stdio.h>
+#include "q24_math.h"
 
 #define MAX_LEN 2048
 
@@ -30,24 +34,22 @@ class Compressor
   public:
     //constructor
     Compressor(const float sample_rate_Hz) {
-	  //setDefaultValues(AUDIO_SAMPLE_RATE);   resetStates();
-	  setDefaultValues(sample_rate_Hz);
-          resetStates();
+      setDefaultValues(sample_rate_Hz);
+      resetStates();
     };
-	
+
     void setDefaultValues(const float sample_rate_Hz) {
       setThresh_dBFS(-20.0f);     //set the default value for the threshold for compression
       setCompressionRatio(5.0f);  //set the default copression ratio
       setAttack_sec(0.005f, sample_rate_Hz);  //default to this value
       setRelease_sec(0.200f, sample_rate_Hz); //default to this value
-      setHPFilterCoeff(sample_rate_Hz); 
+      setHPFilterCoeff((uint32_t)sample_rate_Hz);
       enableHPFilter(true);  //enable the HP filter to remove any DC offset from the audio
     }
 
-
-    //here's the method that does all the work
+    //here's the method that does all the work. It runs as a single fused
+    //per-sample loop in Q24, so no temporary blocks have to be buffered.
     void doCompression(float *audio_block, uint16_t len) {
-      //Serial.println("AudioEffectGain_F32: updating.");  //for debugging.
       if (!audio_block) {
         printf("No audio_block available for Compressor!\n");
         return;
@@ -58,208 +60,152 @@ class Compressor
         return;
       }
 
-      //apply a high-pass filter to get rid of the DC offset
-      if (use_HP_prefilter)
-        arm_biquad_cascade_df1_f32(&hp_filt_struct, audio_block, audio_block, len);
-      
-      //apply the pre-gain...a negative or unity gain value will disable
-      if (pre_gain > 0.0f && pre_gain != 1.0f)
-        arm_scale_f32(audio_block, pre_gain, audio_block, len); //use ARM DSP for speed!
+      const bool hp = use_HP_prefilter;
+      const bool pre = (pre_gain > 0 && pre_gain != Q24_ONE);
+      const bool has_makeup_gain = (makeup_gain != Q24_ONE);
 
-      //calculate the level of the audio (ie, calculate a smoothed version of the signal power)
-      float audio_level_dB_block[MAX_LEN];
-      calcAudioLevel_dB(audio_block, audio_level_dB_block, len); //returns through audio_level_dB_block
+      const q24_t c1 = level_lp_const;
+      const q24_t c2 = Q24_ONE - level_lp_const;
+      const q24_t oma = Q24_ONE - attack_const;
+      const q24_t omr = Q24_ONE - release_const;
 
-      //compute the desired gain based on the observed audio level
-      float gain_block[MAX_LEN];
-      calcGain(audio_level_dB_block, gain_block, len);  //returns through gain_block
-
-      //apply the desired gain...store the processed audio back into audio_block
-      arm_mult_f32(audio_block, gain_block, audio_block, len);
-    }
-
-    // Here's the method that estimates the level of the audio (in dB)
-    // It squares the signal and low-pass filters to get a time-averaged
-    // signal power.  It then 
-    void calcAudioLevel_dB(float *wav_block, float *level_dB_block, uint16_t len) { 
-    	
-      // calculate the instantaneous signal power (square the signal)
-      float wav_pow_block[MAX_LEN];
-      arm_mult_f32(wav_block, wav_block, wav_pow_block, len);
-
-      // low-pass filter and convert to dB
-      float c1 = level_lp_const, c2 = 1.0f - c1; //prepare constants
       for (uint16_t i = 0; i < len; i++) {
-        // first-order low-pass filter to get a running estimate of the average power
-        wav_pow_block[i] = c1*prev_level_lp_pow + c2*wav_pow_block[i];
-        
-        // save the state of the first-order low-pass filter
-        prev_level_lp_pow = wav_pow_block[i]; 
+        q24_t x = q24_from_float(audio_block[i]);
 
-        //now convert the signal power to dB (but not yet multiplied by 10.0)
-        level_dB_block[i] = log10f_approx(wav_pow_block[i]);
-      }
-
-      //limit the amount that the state of the smoothing filter can go toward negative infinity
-      if (prev_level_lp_pow < (1.0E-13)) prev_level_lp_pow = 1.0E-13;  //never go less than -130 dBFS 
-
-      //scale the wav_pow_block by 10.0 to complete the conversion to dB
-      arm_scale_f32(level_dB_block, 10.0f, level_dB_block, len); //use ARM DSP for speed!
-
-      return; //output is passed through level_dB_block
-    }
-
-    //This method computes the desired gain from the compressor, given an estimate
-    //of the signal level (in dB)
-    void calcGain(float *audio_level_dB_block, float *gain_block,uint16_t len) { 
-    
-      //first, calculate the instantaneous target gain based on the compression ratio
-      float inst_targ_gain_dB_block[MAX_LEN];
-      calcInstantaneousTargetGain(audio_level_dB_block, inst_targ_gain_dB_block,len);
-    
-      //second, smooth in time (attack and release) by stepping through each sample
-      float gain_dB_block[MAX_LEN];
-      calcSmoothedGain_dB(inst_targ_gain_dB_block,gain_dB_block, len);
-
-      //finally, convert from dB to linear gain: gain = 10^(gain_dB/20);  (ie this takes care of the sqrt, too!)
-      arm_scale_f32(gain_dB_block, 1.0f/20.0f, gain_dB_block, len);  //divide by 20 
-
-      //do the 10^(x)
-      bool has_makeup_gain = makeup_gain != 1.0f;
-      for (uint16_t i = 0; i < len; i++)
-        gain_block[i] = has_makeup_gain ?
-          pow10f(gain_dB_block[i]) * makeup_gain:
-          pow10f(gain_dB_block[i]);
-
-      return;  //output is passed through gain_block
-    }
-      
-    //Compute the instantaneous desired gain, including the compression ratio and
-    //threshold for where the comrpession kicks in
-    void calcInstantaneousTargetGain(float *audio_level_dB_block, float *inst_targ_gain_dB_block, uint16_t len) {
-      
-      // how much are we above the compression threshold?
-      float above_thresh_dB_block[MAX_LEN];
-
-      arm_offset_f32(audio_level_dB_block,  //CMSIS DSP for "add a constant value to all elements"
-        -thresh_dBFS,                         //this is the value to be added
-        above_thresh_dB_block,          //this is the output
-        len);  
-
-      // scale by the compression ratio...this is what the output level should be (this is our target level)
-      arm_scale_f32(above_thresh_dB_block,    //CMSIS DSP for "multiply all elements by a constant value"
-           1.0f / comp_ratio,                       //this is the value to be multiplied 
-           inst_targ_gain_dB_block,           //this is the output
-           len); 
-
-      // compute the instantaneous gain...which is the difference between the target level and the original level
-      arm_sub_f32(inst_targ_gain_dB_block,  //CMSIS DSP for "subtract two vectors element-by-element"
-           above_thresh_dB_block,           //this is the vector to be subtracted
-           inst_targ_gain_dB_block,         //this is the output
-           len);
-
-      // limit the target gain to attenuation only (this part of the compressor should not make things louder!)
-      for (uint16_t i=0; i < len; i++) {
-        if (inst_targ_gain_dB_block[i] > 0.0f) inst_targ_gain_dB_block[i] = 0.0f;
-      }
-
-      return;  //output is passed through inst_targ_gain_dB_block
-    }
-
-    //this method applies the "attack" and "release" constants to smooth the
-    //target gain level through time.
-    void calcSmoothedGain_dB(float *inst_targ_gain_dB_block, float *gain_dB_block, uint16_t len) {
-      float gain_dB;
-      float one_minus_attack_const = 1.0f - attack_const;
-      float one_minus_release_const = 1.0f - release_const;
-      for (uint16_t i = 0; i < len; i++) {
-        gain_dB = inst_targ_gain_dB_block[i];
-
-        //smooth the gain using the attack or release constants
-        if (gain_dB < prev_gain_dB) {  //are we in the attack phase?
-          gain_dB_block[i] = attack_const*prev_gain_dB + one_minus_attack_const*gain_dB;
-        } else {   //or, we're in the release phase
-          gain_dB_block[i] = release_const*prev_gain_dB + one_minus_release_const*gain_dB;
+        //apply a high-pass filter to get rid of the DC offset
+        if (hp) {
+          // direct form 1 biquad
+          q24_t y = q24_mul(hp_coeff[0], x)
+                  + q24_mul(hp_coeff[1], hp_state[0])
+                  + q24_mul(hp_coeff[2], hp_state[1])
+                  + q24_mul(hp_coeff[3], hp_state[2])
+                  + q24_mul(hp_coeff[4], hp_state[3]);
+          hp_state[1] = hp_state[0];
+          hp_state[0] = x;
+          hp_state[3] = hp_state[2];
+          hp_state[2] = y;
+          x = y;
         }
 
-        //save value for the next time through this loop
-        prev_gain_dB = gain_dB_block[i];
+        //apply the pre-gain...a negative or unity gain value will disable
+        if (pre)
+          x = q24_mul(x, pre_gain);
+
+        //calculate the level of the audio (ie, calculate a smoothed
+        //version of the signal power)
+        q24_t wav_pow = q24_mul(x, x);
+        q24_t level_pow = q24_mul(c1, prev_level_lp_pow) + q24_mul(c2, wav_pow);
+
+        //save the state of the first-order low-pass filter. Q24 has no
+        //denormals, so the "1e-13" floor of the original code is covered
+        //by the log2 floor below.
+        prev_level_lp_pow = level_pow;
+
+        //convert the signal power to dB: 10*log10(pow)
+        q24_t level_dB = q24_mul(q24_log2(level_pow), Q24_10LOG10_2);
+
+        //how much are we above the compression threshold?
+        q24_t above_thresh_dB = q24_sat((int64_t)level_dB - thresh_dBFS);
+
+        //compute the instantaneous gain: level * (1/ratio - 1), which
+        //is the difference between the target level and the original
+        //level
+        q24_t gain_dB = q24_mul(above_thresh_dB, inv_cr_m1);
+
+        //limit the target gain to attenuation only (this part of the
+        //compressor should not make things louder!)
+        if (gain_dB > 0)
+          gain_dB = 0;
+
+        //smooth the gain using the attack or release constants
+        q24_t smoothed_dB = (gain_dB < prev_gain_dB) ?
+          q24_mul(attack_const, prev_gain_dB) + q24_mul(oma, gain_dB) :
+          q24_mul(release_const, prev_gain_dB) + q24_mul(omr, gain_dB);
+        prev_gain_dB = smoothed_dB;
+
+        //convert from dB to linear gain: gain = 10^(gain_dB/20)
+        q24_t gain = q24_exp2(q24_mul(smoothed_dB, Q24_LOG2_10_OVER_20));
+        if (has_makeup_gain)
+          gain = q24_mul(gain, makeup_gain);
+
+        audio_block[i] = q24_to_float(q24_mul(x, gain));
       }
-
-      return;  //the output here is gain_block
     }
-
 
     //methods to set parameters of this module
     void resetStates(void) {
-      prev_level_lp_pow = 1.0f;
-      prev_gain_dB = 0.0f;
-      
-      //initialize the HP filter.  (This also resets the filter states,)
-      arm_biquad_cascade_df1_init_f32(&hp_filt_struct, hp_nstages, hp_coeff, hp_state);
+      prev_level_lp_pow = Q24_ONE;
+      prev_gain_dB = 0;
+
+      //reset the HP filter states
+      hp_state[0] = hp_state[1] = hp_state[2] = hp_state[3] = 0;
     }
-    void setPreGain(float g) {  pre_gain = g;  }
-    void setPreGain_dB(float gain_dB) { setPreGain(pow(10.0, gain_dB / 20.0));  }
-    void setMakeupGain(float g) { makeup_gain = g; }
-    void setMakeupGain_dB(float gain_dB) { setMakeupGain(pow(10.0, gain_dB / 20)); }
+
+    void setPreGain(float g) {  pre_gain = q24_from_float(g);  }
+    void setPreGain_dB(float gain_dB) { pre_gain = q24_exp2(q24_mul(q24_from_float(gain_dB), Q24_LOG2_10_OVER_20)); }
+    void setMakeupGain(float g) { makeup_gain = q24_from_float(g); }
+    void setMakeupGain_dB(float gain_dB) { makeup_gain = q24_exp2(q24_mul(q24_from_float(gain_dB), Q24_LOG2_10_OVER_20)); }
+
     void setCompressionRatio(float cr) {
-      comp_ratio = std::max(0.001f, cr); //limit to positive values
+      comp_ratio = q24_max(Q24_0_001, q24_from_float(cr)); //limit to positive values
+      inv_cr_m1 = q24_div(Q24_ONE, comp_ratio) - Q24_ONE;
       updateThresholdAndCompRatioConstants();
     }
+
     void setAttack_sec(float a, float fs_Hz) {
-      attack_sec = a;
-      attack_const = expf(-1.0f / (attack_sec * fs_Hz)); //expf() is much faster than exp()
+      attack_sec = q24_from_float(a);
+      attack_const = exp_neg_inv(attack_sec, fs_Hz);
 
       //also update the time constant for the envelope extraction
-      setLevelTimeConst_sec(std::min(attack_sec,release_sec) / 5.0, fs_Hz);  //make the level time-constant one-fifth the gain time constants
-    } 
+      updateLevelTimeConst(fs_Hz);  //make the level time-constant one-fifth the gain time constants
+    }
+
     void setRelease_sec(float r, float fs_Hz) {
-      release_sec = r;
-      release_const = expf(-1.0f / (release_sec * fs_Hz)); //expf() is much faster than exp()
+      release_sec = q24_from_float(r);
+      release_const = exp_neg_inv(release_sec, fs_Hz);
 
       //also update the time constant for the envelope extraction
-      setLevelTimeConst_sec(std::min(attack_sec,release_sec) / 5.0, fs_Hz);  //make the level time-constant one-fifth the gain time constants
+      updateLevelTimeConst(fs_Hz);  //make the level time-constant one-fifth the gain time constants
     }
+
     void setLevelTimeConst_sec(float t_sec, float fs_Hz) {
-      const float min_t_sec = 0.002f;  //this is the minimum allowed value
-      level_lp_sec = std::max(min_t_sec,t_sec);
-      level_lp_const = expf(-1.0f / (level_lp_sec * fs_Hz)); //expf() is much faster than exp()
+      const q24_t min_t_sec = Q24_0_002;  //this is the minimum allowed value
+      level_lp_sec = q24_max(min_t_sec, q24_from_float(t_sec));
+      level_lp_const = exp_neg_inv(level_lp_sec, fs_Hz);
     }
-    void setThresh_dBFS(float val) { 
-      thresh_dBFS = val;
-      setThreshPow(pow(10.0, thresh_dBFS / 10.0));
+
+    void setThresh_dBFS(float val) {
+      thresh_dBFS = q24_from_float(val);
+      setThreshPow(q24_exp2(q24_mul(thresh_dBFS, Q24_LOG2_10_OVER_10)));
     }
-    void enableHPFilter(boolean flag) { use_HP_prefilter = flag; };
+    void enableHPFilter(bool flag) { use_HP_prefilter = flag; };
 
     //methods to return information about this module
-    float getPreGain_dB(void) { return 20.0 * log10f_approx(pre_gain);  }
-    float getMakeupGain_dB(void) { return 20.0 * log10f_approx(makeup_gain); }
-    float getAttack_sec(void) {  return attack_sec; }
-    float getRelease_sec(void) {  return release_sec; }
-    float getLevelTimeConst_sec(void) { return level_lp_sec; }
-    float getThresh_dBFS(void) { return thresh_dBFS; }
-    float getCompressionRatio(void) { return comp_ratio; }
-    float getCurrentLevel_dBFS(void) { return 10.0* log10f_approx(prev_level_lp_pow); }
-    float getCurrentGain_dB(void) { return prev_gain_dB; }
+    float getPreGain_dB(void) { return q24_to_float(q24_mul(q24_log2(pre_gain), Q24_20LOG10_2));  }
+    float getMakeupGain_dB(void) { return q24_to_float(q24_mul(q24_log2(makeup_gain), Q24_20LOG10_2)); }
+    float getAttack_sec(void) {  return q24_to_float(attack_sec); }
+    float getRelease_sec(void) { return q24_to_float(release_sec); }
+    float getLevelTimeConst_sec(void) { return q24_to_float(level_lp_sec); }
+    float getThresh_dBFS(void) { return q24_to_float(thresh_dBFS); }
+    float getCompressionRatio(void) { return q24_to_float(comp_ratio); }
+    float getCurrentLevel_dBFS(void) { return q24_to_float(q24_mul(q24_log2(prev_level_lp_pow), Q24_10LOG10_2)); }
+    float getCurrentGain_dB(void) { return q24_to_float(prev_gain_dB); }
 
     void setHPFilterCoeff_N2IIR_Matlab(float b0, float b1, float b2, float a1, float a2){
       //https://www.keil.com/pack/doc/CMSIS/DSP/html/group__BiquadCascadeDF1.html#ga8e73b69a788e681a61bccc8959d823c5
       //Use matlab to compute the coeff for HP at 20Hz: [b,a]=butter(2,20/(44100/2),'high'); %assumes fs_Hz = 44100
-      hp_coeff[0] = b0;   hp_coeff[1] = b1;  hp_coeff[2] = b2; //here are the matlab "b" coefficients
-      hp_coeff[3] = -a1;  hp_coeff[4] = -a2;  //the DSP needs the "a" terms to have opposite sign vs Matlab    	
+      hp_coeff[0] = q24_from_float(b0);   hp_coeff[1] = q24_from_float(b1);  hp_coeff[2] = q24_from_float(b2); //here are the matlab "b" coefficients
+      hp_coeff[3] = q24_from_float(-a1);   hp_coeff[4] = q24_from_float(-a2); //the DSP needs the "a" terms to have opposite sign vs Matlab
     }
-    
+
   private:
     //state-related variables
-    float *inputQueueArray_f32[1]; //memory pointer for the input to this module
-    float prev_level_lp_pow = 1.0;
-    float prev_gain_dB = 0.0; //last gain^2 used
+    q24_t prev_level_lp_pow = Q24_ONE;
+    q24_t prev_gain_dB = 0; //last gain^2 used
 
     //HP filter state-related variables
-    arm_biquad_casd_df1_inst_f32 hp_filt_struct;
-    static const uint8_t hp_nstages = 1;
-    float hp_coeff[5 * hp_nstages] = {1.0, 0.0, 0.0, 0.0, 0.0}; //no filtering. actual filter coeff set later
-    float hp_state[4 * hp_nstages];
+    q24_t hp_coeff[5] = {Q24_ONE, 0, 0, 0, 0}; //no filtering. actual filter coeff set later
+    q24_t hp_state[4] = {0, 0, 0, 0}; //x[n-1], x[n-2], y[n-1], y[n-2]
     void setHPFilterCoeff(uint32_t fs_Hz) {
       //https://www.keil.com/pack/doc/CMSIS/DSP/html/group__BiquadCascadeDF1.html#ga8e73b69a788e681a61bccc8959d823c5
       //Use matlab or octave to compute the coeff for HP at 20Hz: [b,a]=butter(2,20/(44100/2),'high'); %assumes fs_Hz = 44100
@@ -294,7 +240,7 @@ class Compressor
         case 96000:
           setHPFilterCoeff_N2IIR_Matlab(
             9.990748276239033e-01, -1.998149655247807e+00, 9.990748276239033e-01,
-            -1.998148799303698e+00, 9.981505111919150e-0);
+            -1.998148799303698e+00, 9.981505111919150e-01);
           break;
         case 192000:
           setHPFilterCoeff_N2IIR_Matlab(
@@ -312,80 +258,50 @@ class Compressor
 
     }
 
+    // exp(-1 / (t * fs)) in Q24 with t in Q24 and fs in Hz
+    static q24_t exp_neg_inv(q24_t t_q24, float fs_Hz) {
+      int64_t den = (int64_t)t_q24 * (int64_t)fs_Hz; // t*fs, scaled by 2^24
+      if (den <= 0)
+        return 0; // degenerate time constant: instant attack/release
+      // z = -1/(t*fs)
+      q24_t z = q24_div_i64(-(1LL << 24), den);
+      return q24_exp2(q24_mul(z, Q24_LOG2E));
+    }
+
+    // level time constant: one-fifth of the smaller gain time constant
+    void updateLevelTimeConst(float fs_Hz) {
+      // dividing the raw Q24 value by 5 divides the represented value by 5
+      q24_t t = q24_min(attack_sec, release_sec) / 5;
+      level_lp_sec = q24_max(Q24_0_002, t);
+      level_lp_const = exp_neg_inv(level_lp_sec, fs_Hz);
+    }
 
     //private parameters related to gain calculation
-    float attack_const, release_const, level_lp_const; //used in calcGain().  set by setAttack_sec() and setRelease_sec();
-    float comp_ratio_const, thresh_pow_FS_wCR;  //used in calcGain();  set in updateThresholdAndCompRatioConstants()
+    q24_t attack_const, release_const, level_lp_const; //used in doCompression().  set by setAttack_sec() and setRelease_sec();
+    q24_t comp_ratio_const, thresh_pow_FS_wCR;  //used in calcGain();  set in updateThresholdAndCompRatioConstants()
+    q24_t inv_cr_m1 = 0; // 1/ratio - 1, used for the instantaneous target gain
     void updateThresholdAndCompRatioConstants(void) {
-      comp_ratio_const = 1.0f-(1.0f / comp_ratio);
-      thresh_pow_FS_wCR = powf(thresh_pow_FS, comp_ratio_const);    
+      comp_ratio_const = Q24_ONE - q24_div(Q24_ONE, comp_ratio);
+      thresh_pow_FS_wCR = q24_exp2(q24_mul(q24_log2(thresh_pow_FS), comp_ratio_const));
     }
 
     //settings
-    float attack_sec, release_sec, level_lp_sec; 
-    float thresh_dBFS = 0.0;  //threshold for compression, relative to digital full scale
-    float thresh_pow_FS = 1.0f;  //same as above, but not in dB
-    void setThreshPow(float t_pow) { 
+    q24_t attack_sec = 0, release_sec = 0, level_lp_sec = 0;
+    q24_t thresh_dBFS = 0;  //threshold for compression, relative to digital full scale
+    q24_t thresh_pow_FS = Q24_ONE;  //same as above, but not in dB
+    void setThreshPow(q24_t t_pow) {
       thresh_pow_FS = t_pow;
       updateThresholdAndCompRatioConstants();
     }
-    float comp_ratio = 1.0;  //compression ratio
-    float pre_gain = -1.0;  //gain to apply before the compression.  negative value disables
-    float makeup_gain = 1.0f; //gain to apply after the compression. 1.0f has no effect
-    boolean use_HP_prefilter;
-    
-    
-    // Accelerate the powf(10.0,x) function
-    static float pow10f(float x) {
-      //return powf(10.0f,x)   //standard, but slower
-      return expf(2.302585092994f*x);  //faster:  exp(log(10.0f)*x)
-    }
+    q24_t comp_ratio = Q24_ONE;  //compression ratio
+    q24_t pre_gain = -Q24_ONE;  //gain to apply before the compression.  negative value disables
+    q24_t makeup_gain = Q24_ONE; //gain to apply after the compression. 1.0f has no effect
+    bool use_HP_prefilter;
 
-    // Accelerate the log10f(x)  function?
-    static float log10f_approx(float x) {
-      //return log10f(x);   //standard, but slower
-      return log2f_approx(x)*0.3010299956639812f; //faster:  log2(x)/log2(10)
-    }
-    
-    /* ----------------------------------------------------------------------
-    ** Fast approximation to the log2() function.  It uses a two step
-    ** process.  First, it decomposes the floating-point number into
-    ** a fractional component F and an exponent E.  The fraction component
-    ** is used in a polynomial approximation and then the exponent added
-    ** to the result.  A 3rd order polynomial is used and the result
-    ** when computing db20() is accurate to 7.984884e-003 dB.
-    ** ------------------------------------------------------------------- */
-    //https://community.arm.com/tools/f/discussions/4292/cmsis-dsp-new-functionality-proposal/22621#22621
-    //float log2f_approx_coeff[4] = {1.23149591368684f, -4.11852516267426f, 6.02197014179219f, -3.13396450166353f};
-    static float log2f_approx(float X) {
-      //float *C = &log2f_approx_coeff[0];
-      float Y;
-      float F;
-      int E;
-    
-      // This is the approximation to log2()
-      F = frexpf(fabsf(X), &E);
-      //  Y = C[0]*F*F*F + C[1]*F*F + C[2]*F + C[3] + E;
-      //Y = *C++;
-      Y = 1.23149591368684f;
-      Y *= F;
-      //Y += (*C++);
-      Y += -4.11852516267426f;
-      Y *= F;
-      //Y += (*C++);
-      Y += 6.02197014179219f;
-      Y *= F;
-      //Y += (*C++);
-      Y += -3.13396450166353f;
-      Y += E;
-    
-      return(Y);
-    }
-    
-    
 };
 
 #else
 #warning USING TEENSYDUINO SO INTERNAL COMPRESSOR IS DISABLED!
 #endif // TEENSYDUINO
-#endif
+
+#endif // _COMPRESSOR_H

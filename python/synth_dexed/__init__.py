@@ -1,0 +1,187 @@
+"""Python bindings for the Dexed FM synthesizer engine."""
+
+from __future__ import annotations
+
+import wave
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import sounddevice as sd
+import soundfile as sf
+
+from ._synth_dexed import (
+    DexedSynth,
+    ENGINE_MSFA,
+    ENGINE_MKI,
+    ENGINE_OPL,
+    VOICE_SIZE,
+)
+
+__all__ = [
+    "Dexed",
+    "ENGINE_MSFA",
+    "ENGINE_MKI",
+    "ENGINE_OPL",
+    "VOICE_SIZE",
+]
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+
+class Dexed:
+    """High-level wrapper around the Dexed FM synthesizer with audio I/O.
+
+    Parameters
+    ----------
+    max_notes : int
+        Maximum polyphony (default 8).
+    sample_rate : int
+        Sample rate in Hz (default 44100).
+    """
+
+    def __init__(self, max_notes: int = 8, sample_rate: int = 44100) -> None:
+        self._synth = DexedSynth(max_notes, sample_rate)
+        self._sample_rate = sample_rate
+        self._stream: sd.OutputStream | None = None
+
+    @property
+    def synth(self) -> DexedSynth:
+        """Access the underlying raw DexedSynth for low-level calls."""
+        return self._synth
+
+    @property
+    def sample_rate(self) -> int:
+        return self._sample_rate
+
+    # ------------------------------------------------------------------
+    # Voice loading
+    # ------------------------------------------------------------------
+
+    def load_voice(self, voice: NDArray[np.uint8] | list[int] | bytes) -> None:
+        """Load a 156-byte DX7 voice patch.
+
+        Parameters
+        ----------
+        voice : array-like
+            156 bytes of DX7 voice data.
+        """
+        if isinstance(voice, (list, bytes)):
+            voice = np.frombuffer(voice, dtype=np.uint8) if isinstance(voice, bytes) else np.array(voice, dtype=np.uint8)
+        if len(voice) != 156:
+            raise ValueError(f"Voice data must be 156 bytes, got {len(voice)}")
+        self._synth.load_voice(voice)
+
+    def load_init_voice(self) -> None:
+        """Load the default INIT VOICE patch."""
+        self._synth.load_init_voice()
+
+    def get_voice_data(self) -> NDArray[np.uint8]:
+        """Return current voice data as a 156-byte numpy array."""
+        return self._synth.get_voice_data()
+
+    # ------------------------------------------------------------------
+    # Note playing
+    # ------------------------------------------------------------------
+
+    def keydown(self, pitch: int, velocity: int = 100) -> None:
+        """Press a MIDI note (0-127)."""
+        self._synth.keydown(pitch, velocity)
+
+    def keyup(self, pitch: int) -> None:
+        """Release a MIDI note (0-127)."""
+        self._synth.keyup(pitch)
+
+    def panic(self) -> None:
+        """Stop all notes immediately."""
+        self._synth.panic()
+
+    def notes_off(self) -> None:
+        """Turn off all notes."""
+        self._synth.notes_off()
+
+    # ------------------------------------------------------------------
+    # Rendering
+    # ------------------------------------------------------------------
+
+    def render(self, n_samples: int) -> NDArray[np.float32]:
+        """Render *n_samples* of audio as a float32 numpy array (mono, -1.0..1.0)."""
+        return self._synth.render(n_samples)
+
+    def render_seconds(self, duration: float) -> NDArray[np.float32]:
+        """Render audio for *duration* seconds."""
+        return self._synth.render_notes(duration)
+
+    def play_note(self, pitch: int, duration: float, velocity: int = 100) -> NDArray[np.float32]:
+        """Convenience: press a note, render for *duration*, then release.
+
+        Returns the rendered audio as a float32 numpy array.
+        """
+        self._synth.keydown(pitch, velocity)
+        audio = self._synth.render_notes(duration)
+        self._synth.keyup(pitch)
+        return audio
+
+    # ------------------------------------------------------------------
+    # WAV export
+    # ------------------------------------------------------------------
+
+    def save_wav(self, audio: NDArray[np.float32], path: str | Path) -> None:
+        """Save a float32 audio array to a 16-bit WAV file.
+
+        Parameters
+        ----------
+        audio : ndarray
+            Mono float32 audio samples in range -1.0..1.0.
+        path : str or Path
+            Output file path.
+        """
+        path = Path(path)
+        audio_int16 = np.clip(audio * 32767, -32768, 32767).astype(np.int16)
+        sf.write(str(path), audio_int16, self._sample_rate, subtype="PCM_16")
+
+    def render_and_save(self, duration: float, path: str | Path) -> None:
+        """Render *duration* seconds of currently loaded voice and save to WAV."""
+        audio = self._synth.render_notes(duration)
+        self.save_wav(audio, path)
+
+    # ------------------------------------------------------------------
+    # Real-time playback
+    # ------------------------------------------------------------------
+
+    def start_stream(self, block_size: int = 512) -> None:
+        """Start a real-time audio output stream using sounddevice.
+
+        After calling this, use :meth:`keydown` / :meth:`keyup` to play notes
+        and audio will be rendered and played in real time.
+        """
+
+        def callback(outdata: NDArray[np.float32], frames: int, time_info, status) -> None:
+            if status:
+                pass  # could log
+            rendered = self._synth.render(frames)
+            outdata[:, 0] = rendered
+
+        self._stream = sd.OutputStream(
+            samplerate=self._sample_rate,
+            channels=1,
+            callback=callback,
+            blocksize=block_size,
+        )
+        self._stream.start()
+
+    def stop_stream(self) -> None:
+        """Stop the real-time audio stream."""
+        if self._stream is not None:
+            self._stream.stop()
+            self._stream.close()
+            self._stream = None
+        self._synth.panic()
+
+    # ------------------------------------------------------------------
+    # Delegate remaining methods to the underlying synth
+    # ------------------------------------------------------------------
+
+    def __getattr__(self, name: str):
+        return getattr(self._synth, name)
