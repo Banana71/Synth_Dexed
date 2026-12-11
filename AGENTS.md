@@ -6,8 +6,8 @@ Arduino/Teensy library: a port of the Dexed FM synthesizer sound engine for Teen
 A Python package with bindings (`python/synth_dexed/`) provides native x86_64/Linux support for development, testing, and audio rendering (WAV export, real-time playback via sounddevice).
 
 ## Key commands & workflow
-- **No Makefile, CMake, or CI.** This is an Arduino library. Build happens in Arduino IDE or PlatformIO.
-- **No test suite.** Verification is done by flashing example sketches to hardware.
+- **Teensy build: PlatformIO or Arduino IDE.** The repository root is a PlatformIO project (`platformio.ini`) that builds `examples/SimplePlay` (change `src_dir` for the other example) against the in-tree library. Commands: `pio run`, `pio run -e teensy36`, `pio run -e teensy41 -t upload`, `pio device monitor`. Envs: teensy35/36/40/41, default teensy41. The library is found via `lib_extra_dirs = ..` (PlatformIO scans the repo's parent and picks up this repo as an Arduino library), so the sources are built in place. The first build needs network access (teensy platform + toolchain download).
+- **No CI.** No test suite for the Teensy target; verification is done by flashing example sketches to hardware.
 - **No lint/typecheck.** C++ codebase targeting embedded Teensy platform.
 
 ### Python development
@@ -27,6 +27,7 @@ A Python package with bindings (`python/synth_dexed/`) provides native x86_64/Li
 - `library.properties` — Arduino library metadata (name, version, architectures: teensy,avr).
 - `keywords.txt` — Arduino IDE syntax coloring map.
 - `name.c` — USB MIDI product name string for Teensy.
+- `platformio.ini` — PlatformIO project at the repo root; builds `examples/SimplePlay` for teensy35/36/40/41 (default: teensy41).
 
 ### Python package (`python/`)
 - `synth_dexed/` — Python bindings via pybind11, CMake build.

@@ -20,7 +20,25 @@ MicroDexed is licensed on the GPL v3. The msfa component (acronym for music synt
 
 ## Usage
 
-See example sketch.
+Needs a Teensy 3.5/3.6/4.x with an audio shield (SGTL5000).
+
+### Arduino IDE
+
+Install [Teensyduino](https://www.pjrc.com/teensy/teensyduino.html), add this
+library and open an example under `examples/`.
+
+### PlatformIO
+
+The repository root is a [PlatformIO](https://platformio.org/) project that
+builds the `SimplePlay` example directly from the library sources:
+
+    pio run                        # build the default env (teensy41)
+    pio run -e teensy36            # build for another board (35/36/40/41)
+    pio run -e teensy41 -t upload   # build and flash
+    pio device monitor             # serial monitor
+
+To build the other example, set
+`src_dir = examples/SimplePlayAndEngineChange` in `platformio.ini`.
 
 ## API
 
