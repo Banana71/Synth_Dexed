@@ -190,15 +190,15 @@ void Dexed::getSamples(float* buffer, uint16_t n_samples)
     refreshVoice = false;
   }
 
-  arm_fill_f32(0.0, buffer, n_samples);
-
   for (uint16_t i = 0; i < n_samples; i += _N_)
   {
     AlignedBuf<int32_t, _N_> audiobuf;
+    int32_t acc[_N_]; // summed voices of this block, in the 24 bit domain
 
     for (uint8_t j = 0; j < _N_; ++j)
     {
       audiobuf.get()[j] = 0;
+      acc[j] = 0;
     }
 
     // The last block of a call can be shorter than _N_: never write
@@ -221,11 +221,20 @@ void Dexed::getSamples(float* buffer, uint16_t n_samples)
         for (uint8_t j = 0; j < _N_; ++j)
         {
           if (j < block)
-            buffer[i + j] += signed_saturate_rshift(audiobuf.get()[j] >> 4, 24, 9) / 32768.0;
+            // >> 13 = >> 4 polyphony headroom + >> 9 engine range to
+            // output scale. The sum of the voices is kept in the
+            // integer domain, the saturation of the old float path
+            // never engaged (|engine| <= 2^31 -> |>> 13| <= 2^18).
+            acc[j] += audiobuf.get()[j] >> 13;
           audiobuf.get()[j] = 0;
         }
       }
     }
+
+    // format conversion only: the block sum was computed in the
+    // integer domain above
+    for (uint8_t j = 0; j < block; ++j)
+      buffer[i + j] = acc[j] * (1.0f / 32768.0f);
   }
 
   fx.process(buffer, n_samples); // Needed for fx.Gain()!!!
