@@ -177,7 +177,7 @@ void Dexed::deactivate(void)
   panic();
 }
 
-void Dexed::getSamples(float* buffer, uint16_t n_samples)
+void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
 {
   if (refreshVoice)
   {
@@ -193,12 +193,12 @@ void Dexed::getSamples(float* buffer, uint16_t n_samples)
   for (uint16_t i = 0; i < n_samples; i += _N_)
   {
     AlignedBuf<int32_t, _N_> audiobuf;
-    int32_t acc[_N_]; // summed voices of this block, in the 24 bit domain
+    int32_t pcm[_N_]; // block samples, scaled by 2^15 (int16 range)
 
     for (uint8_t j = 0; j < _N_; ++j)
     {
       audiobuf.get()[j] = 0;
-      acc[j] = 0;
+      pcm[j] = 0;
     }
 
     // The last block of a call can be shorter than _N_: never write
@@ -225,32 +225,31 @@ void Dexed::getSamples(float* buffer, uint16_t n_samples)
             // output scale. The sum of the voices is kept in the
             // integer domain, the saturation of the old float path
             // never engaged (|engine| <= 2^31 -> |>> 13| <= 2^18).
-            acc[j] += audiobuf.get()[j] >> 13;
+            pcm[j] += audiobuf.get()[j] >> 13;
           audiobuf.get()[j] = 0;
         }
       }
     }
 
-    // format conversion only: the block sum was computed in the
-    // integer domain above
-    for (uint8_t j = 0; j < block; ++j)
-      buffer[i + j] = acc[j] * (1.0f / 32768.0f);
-  }
-
-  fx.process(buffer, n_samples); // Needed for fx.Gain()!!!
-
+    // FX and compressor run on the integer buffer (Q24 internally,
+    // see PluginFx::process_i15 / Compressor::doCompression)
+    fx.process_i15(pcm, block);
 #ifndef TEENSYDUINO
-  if (use_compressor == true)
-    compressor->doCompression(buffer, n_samples);
+    if (use_compressor == true)
+      compressor->doCompression(pcm, block);
 #endif
-}
 
-void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
-{
-  float tmp[n_samples];
-
-  getSamples(tmp, n_samples);
-  arm_float_to_q15(tmp, (q15_t*)buffer, n_samples);
+    // the pcm domain is the 16 bit output domain: clamp and store
+    for (uint8_t j = 0; j < block; ++j)
+    {
+      int32_t s = pcm[j];
+      if (s > 32767)
+        s = 32767;
+      else if (s < -32768)
+        s = -32768;
+      buffer[i + j] = (int16_t)s;
+    }
+  }
 }
 
 void Dexed::keydown(uint8_t pitch, uint8_t velo) {

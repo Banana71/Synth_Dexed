@@ -49,7 +49,9 @@ class Compressor
 
     //here's the method that does all the work. It runs as a single fused
     //per-sample loop in Q24, so no temporary blocks have to be buffered.
-    void doCompression(float *audio_block, uint16_t len) {
+    //The buffer is in the integer "PCM" domain: samples scaled by 2^15
+    //(int16 range) in 32 bit containers, see q24_math.h.
+    void doCompression(int32_t *audio_block, uint16_t len) {
       if (!audio_block) {
         printf("No audio_block available for Compressor!\n");
         return;
@@ -70,7 +72,7 @@ class Compressor
       const q24_t omr = Q24_ONE - release_const;
 
       for (uint16_t i = 0; i < len; i++) {
-        q24_t x = q24_from_float(audio_block[i]);
+        q24_t x = q24_from_pcm(audio_block[i]);
 
         //apply a high-pass filter to get rid of the DC offset
         if (hp) {
@@ -128,7 +130,7 @@ class Compressor
         if (has_makeup_gain)
           gain = q24_mul(gain, makeup_gain);
 
-        audio_block[i] = q24_to_float(q24_mul(x, gain));
+        audio_block[i] = q24_to_pcm(q24_mul(x, gain));
       }
     }
 

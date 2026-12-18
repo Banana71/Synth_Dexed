@@ -87,7 +87,9 @@ inline q24_t PluginFx::NR24(q24_t sample) {
   return q24_mul(sample - q24_mul(R24, S), nr_fb_inv);
 }
 
-void PluginFx::process(float *work, uint16_t sampleSize) {
+// in-place Q24 processing (1.0 == 1<<24): the DSP core used by both
+// the float and the integer API
+void PluginFx::process_q24(q24_t *work, uint16_t sampleSize) {
   const q24_t cutoff_q = q24_from_float(Cutoff);
   const q24_t reso_q = q24_from_float(Reso);
   const q24_t gain_q = q24_from_float(Gain);
@@ -121,7 +123,7 @@ void PluginFx::process(float *work, uint16_t sampleSize) {
   }
 
   for (uint16_t i = 0; i < sampleSize; i++) {
-    q24_t x = q24_from_float(work[i]);
+    q24_t x = work[i];
 
     // very basic DC filter: y = x - dc_id + dc_r * y_prev
     q24_t y = x - dc_id + q24_mul(dc_r, dc_od);
@@ -202,10 +204,27 @@ void PluginFx::process(float *work, uint16_t sampleSize) {
       x = q24_mul(mc, out_comp);
     }
 
-    work[i] = q24_to_float(x);
+    work[i] = x;
   }
 
   aGain = q24_to_float(aGainQ);
+}
+
+// integer API: samples scaled by 2^15 (int16 range) in 32 bit
+// containers, exactly the buffer domain of Dexed::getSamples()
+void PluginFx::process_i15(int32_t *work, uint16_t sampleSize) {
+  q24_t buf[_N_];
+  for (uint16_t i = 0; i < sampleSize;) {
+    uint16_t c = sampleSize - i;
+    if (c > _N_)
+      c = _N_;
+    for (uint8_t j = 0; j < c; ++j)
+      buf[j] = q24_from_pcm(work[i + j]);
+    process_q24(buf, c);
+    for (uint8_t j = 0; j < c; ++j)
+      work[i + j] = q24_to_pcm(buf[j]);
+    i += c;
+  }
 }
 
 /*

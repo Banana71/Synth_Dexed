@@ -386,9 +386,7 @@ class Dexed
     EngineMsfa* engineMsfa;
     EngineMkI* engineMkI;
     EngineOpl* engineOpl;
-    void getSamples(float* buffer, uint16_t n_samples);
     void getSamples(int16_t* buffer, uint16_t n_samples);
-    void compress(float* wav_in, float* wav_out, uint16_t n, float threshold, float slope, uint16_t sr,  float tla, float twnd, float tatt, float trel);
     bool use_compressor;
     uint8_t velocity_offset;
     uint8_t velocity_max;

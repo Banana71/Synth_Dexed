@@ -1,6 +1,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+#include <vector>
 
 // Prevent TEENSYDUINO from being defined
 #define TEENSYDUINO_UNDEF_HACK 1
@@ -30,7 +31,13 @@ public:
         py::array_t<float> result(n_samples);
         py::buffer_info buf = result.request();
         float* ptr = static_cast<float*>(buf.ptr);
-        dexed_.getSamples(ptr, n_samples);
+
+        // the engine renders int16 (the 16 bit output stage); convert
+        // to the float numpy presentation
+        std::vector<int16_t> pcm(n_samples);
+        dexed_.getSamples(pcm.data(), n_samples);
+        for (uint16_t i = 0; i < n_samples; i++)
+            ptr[i] = pcm[i] * (1.0f / 32768.0f);
         return result;
     }
 
@@ -44,11 +51,14 @@ public:
         // long durations in chunks (also a multiple of the engine
         // block size _N_, see Dexed::getSamples)
         const uint32_t chunk = 32768;
+        std::vector<int16_t> pcm(chunk);
         for (uint32_t off = 0; off < total; off += chunk) {
             uint32_t n = total - off;
             if (n > chunk)
                 n = chunk;
-            dexed_.getSamples(ptr + off, static_cast<uint16_t>(n));
+            dexed_.getSamples(pcm.data(), static_cast<uint16_t>(n));
+            for (uint32_t j = 0; j < n; j++)
+                ptr[off + j] = pcm[j] * (1.0f / 32768.0f);
         }
         return result;
     }

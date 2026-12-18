@@ -119,13 +119,17 @@ def render_program(dexed: Dexed, events: list, n_samples: int) -> np.ndarray:
     return out
 
 
-def ramp(t0: float, t1: float, fn, v0: float, v1: float) -> list:
-    """Cosine-eased parameter ramp fn(v) between t0 and t1 (seconds)."""
+def ramp(t0: float, t1: float, fn, v0: float, v1: float, cast=float) -> list:
+    """Cosine-eased parameter ramp fn(v) between t0 and t1 (seconds).
+
+    cast converts the interpolated value to the parameter type
+    (e.g. int for the MIDI-scaled controllers).
+    """
     n = max(2, int((t1 - t0) * SAMPLE_RATE / CHUNK))
     events = []
     for i in range(n + 1):
         x = 0.5 - 0.5 * math.cos(math.pi * i / n)
-        v = v0 + (v1 - v0) * x
+        v = cast(v0 + (v1 - v0) * x)
         t = t0 + (t1 - t0) * i / n
         events.append((sec(t), lambda v=v: fn(v)))
     return events
@@ -240,9 +244,9 @@ def sec_controllers(dexed: Dexed):
 
     # 1) held note with pitch bend: down two semitones and back up
     on(0.0, 60, 4.2)
-    events += ramp(0.6, 2.0, dexed.set_pitchbend, 0, -8192)
-    events += ramp(2.0, 3.4, dexed.set_pitchbend, -8192, 8191)
-    events += ramp(3.4, 4.2, dexed.set_pitchbend, 8191, 0)
+    events += ramp(0.6, 2.0, dexed.set_pitchbend, 0, -8192, cast=int)
+    events += ramp(2.0, 3.4, dexed.set_pitchbend, -8192, 8191, cast=int)
+    events += ramp(3.4, 4.2, dexed.set_pitchbend, 8191, 0, cast=int)
 
     # 2) sustain pedal: key up while pedal is down keeps the note
     events.append((sec(5.0), lambda: dexed.set_sustain(True)))
