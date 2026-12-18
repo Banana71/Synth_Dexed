@@ -201,6 +201,14 @@ void Dexed::getSamples(float* buffer, uint16_t n_samples)
       audiobuf.get()[j] = 0;
     }
 
+    // The last block of a call can be shorter than _N_: never write
+    // past the caller's buffer. n_samples may be any size (the Python
+    // bindings pass arbitrary render lengths, the Teensy audio library
+    // always uses AUDIO_BLOCK_SAMPLES).
+    uint16_t block = n_samples - i;
+    if (block > (uint16_t)_N_)
+      block = (uint16_t)_N_;
+
     int32_t lfovalue = lfo.getsample();
     int32_t lfodelay = lfo.getdelay();
 
@@ -212,7 +220,8 @@ void Dexed::getSamples(float* buffer, uint16_t n_samples)
 
         for (uint8_t j = 0; j < _N_; ++j)
         {
-          buffer[i + j] += signed_saturate_rshift(audiobuf.get()[j] >> 4, 24, 9) / 32768.0;
+          if (j < block)
+            buffer[i + j] += signed_saturate_rshift(audiobuf.get()[j] >> 4, 24, 9) / 32768.0;
           audiobuf.get()[j] = 0;
         }
       }
@@ -342,7 +351,7 @@ void Dexed::keydown(uint8_t pitch, uint8_t velo) {
       voices[note].dx7_note->init(data, pitch, velo, srcnote, porta, &controllers);
       if ( data[136] )
         voices[note].dx7_note->oscSync();
-      voices[i].key_pressed_timer = millis();
+      voices[note].key_pressed_timer = millis();
       keydown_counter++;
       break;
     }
