@@ -59,7 +59,7 @@ SECTION_GAP = 0.4      # seconds of silence between sections
 PEAK_TARGET = 0.9      # output is scaled down if it exceeds this
 
 ENGINES = (("MSFA", 0), ("MKI", 1), ("OPL", 2))
-SECTION_ORDER = ("init", "piano", "engines", "filter", "compressor", "controllers")
+SECTION_ORDER = ("init", "piano", "engines", "filter", "compressor", "normalizer", "controllers")
 
 # DX7 "FM PIANO" voice, 156 bytes. The last byte is the operator
 # enable mask; loadVoiceParameters() only consumes the first 155
@@ -234,8 +234,33 @@ def sec_compressor(dexed: Dexed):
     return "compressor A/B (off -> on)", render_program(dexed, events, sec(7.0))
 
 
+def sec_normalizer(dexed: Dexed):
+    """DX7-style block floating point output stage, A/B'd mid-stream.
+
+    The normalizer scales every block by a power of two so quiet
+    passages use the full 16 bit range (see src/normalizer.h). A quiet
+    phrase (velocity 40) makes the effect audible: half the loudness
+    before, full scale after the stage is switched on.
+    """
+    dexed.set_compressor(False)
+    dexed.set_normalizer(False)
+    prepare_voice(dexed, FM_PIANO)
+
+    events = []
+    on = notes(dexed, events)
+    phrase = (60, 64, 67, 72, 76, 72, 67, 64)
+    step = 0.5
+    for i, p in enumerate(phrase):
+        on(i * step, p, step * 0.9, vel=40)
+
+    events.append((sec(2.3), lambda: dexed.set_normalizer(True)))
+    events.append((sec(2.3), lambda: print("    normalizer engaged")))
+    return "normalizer A/B (off -> on)", render_program(dexed, events, sec(5.0))
+
+
 def sec_controllers(dexed: Dexed):
     dexed.set_compressor(False)
+    dexed.set_normalizer(False)
     prepare_voice(dexed, FM_PIANO)
     dexed.set_pitchbend_range(2)
 
@@ -321,6 +346,8 @@ def build_program(dexed: Dexed, engine: str | None, only: str | None) -> list:
         sections.append(sec_filter(dexed))
     if want("compressor"):
         sections.append(sec_compressor(dexed))
+    if want("normalizer"):
+        sections.append(sec_normalizer(dexed))
     if want("controllers"):
         sections.append(sec_controllers(dexed))
 

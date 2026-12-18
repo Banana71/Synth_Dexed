@@ -163,6 +163,9 @@ public:
     void set_compressor(bool enable) { dexed_.setCompressor(enable); }
     bool get_compressor() { return dexed_.getCompressor(); }
 
+    void set_normalizer(bool enable) { dexed_.setNormalizer(enable); }
+    bool get_normalizer() { return dexed_.getNormalizer(); }
+
     void set_pitchbend_range(uint8_t range) { dexed_.setPitchbendRange(range); }
     uint8_t get_pitchbend_range() { return dexed_.getPitchbendRange(); }
 
@@ -270,6 +273,11 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("get_engine_type", &PyDexed::get_engine_type)
         .def("set_compressor", &PyDexed::set_compressor, py::arg("enable"))
         .def("get_compressor", &PyDexed::get_compressor)
+        .def("set_normalizer", &PyDexed::set_normalizer, py::arg("enable"),
+             "Enable the DX7-style '4 bit compression' output stage: "
+             "block floating point with power-of-two exponents, keeps "
+             "the 16 bit output in its upper range")
+        .def("get_normalizer", &PyDexed::get_normalizer)
         .def("set_pitchbend_range", &PyDexed::set_pitchbend_range, py::arg("range"))
         .def("get_pitchbend_range", &PyDexed::get_pitchbend_range)
         .def("set_op_mode", &PyDexed::set_op_mode, py::arg("op"), py::arg("mode"))

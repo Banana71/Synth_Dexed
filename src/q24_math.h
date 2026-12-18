@@ -60,16 +60,18 @@ static inline q24_t q24_from_int(int32_t v) {
   return q24_sat((int64_t)v * (int64_t)Q24_ONE);
 }
 
-// "PCM" domain: an audio sample scaled by 2^15 (the int16 range)
-// carried in a 32 bit container. This is the domain Dexed::getSamples()
-// sums the voices into and the buffer domain of the integer APIs of
-// PluginFx and Compressor.
+// "PCM" domain: an audio sample scaled by 2^19, carried in a 32 bit
+// container. This is the domain Dexed::getSamples() sums the voices
+// into (engine >> 9: the full 24 bit engine range, the polyphony
+// headroom is applied at the output stage, not here) and the buffer
+// domain of the integer APIs of PluginFx and Compressor. The int16
+// output is pcm >> 4.
 static inline q24_t q24_from_pcm(int32_t pcm) {
-  return q24_sat((int64_t)pcm << 9);
+  return q24_sat((int64_t)pcm << 5);
 }
 
 static inline int32_t q24_to_pcm(q24_t x) {
-  return (int32_t)(((int64_t)x + (1 << 8)) >> 9);
+  return (int32_t)(((int64_t)x + (1 << 4)) >> 5);
 }
 
 static inline q24_t q24_min(q24_t a, q24_t b) { return a < b ? a : b; }

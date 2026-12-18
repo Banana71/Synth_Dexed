@@ -102,6 +102,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   engineMkI = new EngineMkI;
   engineOpl = new EngineOpl;
   setEngineType(MKI);
+  use_normalizer = false;
 #ifndef TEENSYDUINO
   compressor = new Compressor(samplerate);
 #endif
@@ -152,7 +153,19 @@ void Dexed::setEngineType(uint8_t engine)
 
 uint8_t Dexed::getEngineType(void)
 {
-  return(engineType);
+  return (engineType);
+}
+
+void Dexed::setNormalizer(bool on)
+{
+  if (on && !use_normalizer)
+    normalizer.reset();
+  use_normalizer = on;
+}
+
+bool Dexed::getNormalizer(void)
+{
+  return (use_normalizer);
 }
 
 FmCore* Dexed::getEngineAddress(void)
@@ -221,11 +234,11 @@ void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
         for (uint8_t j = 0; j < _N_; ++j)
         {
           if (j < block)
-            // >> 13 = >> 4 polyphony headroom + >> 9 engine range to
-            // output scale. The sum of the voices is kept in the
-            // integer domain, the saturation of the old float path
-            // never engaged (|engine| <= 2^31 -> |>> 13| <= 2^18).
-            pcm[j] += audiobuf.get()[j] >> 13;
+            // the full 24 bit engine range on the 2^19 pcm scale: no
+            // fixed polyphony headroom here, the output stage handles
+            // the scaling (fixed >> 4 without the normalizer, block
+            // floating point exponent with it - see normalizer.h)
+            pcm[j] += audiobuf.get()[j] >> 9;
           audiobuf.get()[j] = 0;
         }
       }
@@ -239,10 +252,19 @@ void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
       compressor->doCompression(pcm, block);
 #endif
 
-    // the pcm domain is the 16 bit output domain: clamp and store
+    // optional DX7-style "4 bit compression": scale the block by a
+    // power of two exponent so the peak uses the upper half of the
+    // 16 bit range (see normalizer.h)
+    if (use_normalizer)
+      normalizer.process(pcm, block);
+
+    // the pcm domain carries the full 24 bit engine range on a 2^19
+    // scale: round down to int16. With the normalizer engaged the
+    // exponent already placed the peak in the upper half; without it
+    // the fixed >> 4 polyphony headroom applies (legacy behavior).
     for (uint8_t j = 0; j < block; ++j)
     {
-      int32_t s = pcm[j];
+      int32_t s = (pcm[j] + 8) >> 4;
       if (s > 32767)
         s = 32767;
       else if (s < -32768)
