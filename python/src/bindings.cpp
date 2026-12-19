@@ -274,9 +274,11 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("set_compressor", &PyDexed::set_compressor, py::arg("enable"))
         .def("get_compressor", &PyDexed::get_compressor)
         .def("set_normalizer", &PyDexed::set_normalizer, py::arg("enable"),
-             "Enable the DX7-style '4 bit compression' output stage: "
-             "block floating point with power-of-two exponents, keeps "
-             "the 16 bit output in its upper range")
+             "Enable the DX7 voice output stage: every voice is "
+             "quantized through the original's floating point DAC "
+             "format (12 bit mantissa + scale exponent, per voice "
+             "before the mix) - level preserving, adds the authentic "
+             "quantization character")
         .def("get_normalizer", &PyDexed::get_normalizer)
         .def("set_pitchbend_range", &PyDexed::set_pitchbend_range, py::arg("range"))
         .def("get_pitchbend_range", &PyDexed::get_pitchbend_range)

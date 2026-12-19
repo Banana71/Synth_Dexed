@@ -234,11 +234,19 @@ void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
         for (uint8_t j = 0; j < _N_; ++j)
         {
           if (j < block)
+          {
             // the full 24 bit engine range on the 2^19 pcm scale: no
             // fixed polyphony headroom here, the output stage handles
-            // the scaling (fixed >> 4 without the normalizer, block
-            // floating point exponent with it - see normalizer.h)
-            pcm[j] += audiobuf.get()[j] >> 9;
+            // the scaling. With the normalizer engaged every voice is
+            // quantized through the DX7 voice DAC (12 bit mantissa +
+            // scale exponent, level preserving) before the sum, like
+            // the time multiplexed voices of the original hardware
+            // (see normalizer.h)
+            int32_t v = audiobuf.get()[j] >> 9;
+            if (use_normalizer)
+              v = normalizer.process(v);
+            pcm[j] += v;
+          }
           audiobuf.get()[j] = 0;
         }
       }
@@ -252,16 +260,11 @@ void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
       compressor->doCompression(pcm, block);
 #endif
 
-    // optional DX7-style "4 bit compression": scale the block by a
-    // power of two exponent so the peak uses the upper half of the
-    // 16 bit range (see normalizer.h)
-    if (use_normalizer)
-      normalizer.process(pcm, block);
-
     // the pcm domain carries the full 24 bit engine range on a 2^19
-    // scale: round down to int16. With the normalizer engaged the
-    // exponent already placed the peak in the upper half; without it
-    // the fixed >> 4 polyphony headroom applies (legacy behavior).
+    // scale: round down to int16 with the fixed >> 4 polyphony
+    // headroom. The optional DX7 voice DAC quantization (see
+    // normalizer.h) happened per voice before the sum and does not
+    // change the level.
     for (uint8_t j = 0; j < block; ++j)
     {
       int32_t s = (pcm[j] + 8) >> 4;

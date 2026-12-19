@@ -1,34 +1,54 @@
 /*
 
-   Normalizer - "4 bit compression" output stage for Dexed.
+   Normalizer - DX7 voice output stage ("4 bit compression") for Dexed.
 
-   dronus on the DX7 output stage: "The original DX7 has an additional
-   discrete 4 bit DAC for volume adjustments [...] So it may turn out
-   that Dexed's mangled 16bit output give a worse SNR than the original
-   '12-bit' DX7 system (that is in fact a 16-times 12 bit mantissa 4 bit
-   exponent floating point DAC)."
+   dronus on the original (Dexed issue #511, "Emulate DX7 floating
+   point DAC in Mark I engine"): "The original Yamaha DX7 uses a
+   digital analog converter made of several parts that provides about
+   12 bit of linear and 4 bits of exponential resolution. It also
+   outputs each voice individually and let them mix up in the low pass
+   filter."
 
-   This stage is the integer equivalent of that DAC: the voice sum
-   leaves the engine with the full 24 bit resolution (the polyphony
-   headroom is NOT shifted out in the voice path), and every block is
-   scaled by a power of two exponent so the block peak lands in the
-   upper half of the 16 bit output range:
+   What the hardware actually does (Ken Shirriff's reverse engineering
+   of the YM21280 output circuitry,
+   https://www.righto.com/2022/02/yamaha-dx7-chip-reverse-engineering.html,
+   and https://electronics.stackexchange.com/questions/512992):
 
-       out16 = sat16((pcm << exponent) >> 4)
+   - every voice is output individually, time multiplexed at 786 kHz;
+     the voices are mixed by the ANALOG low pass filter, not digitally
+   - each voice sample leaves the chip as a 12 bit 2's complement
+     mantissa for the BA9221 DAC plus a scale factor; an external
+     resistor scaler divides the DAC output by 1, 2, 4 or 8
+   - the operator circuitry generates 15 bits, so three bits must be
+     discarded; the shifter discards LEADING ZERO bits instead of low
+     order bits (0 to 3 positions, two leading zeros are deliberately
+     kept so large signals do not switch scale levels), the external
+     scaler compensates the shift
+   - the result is a floating point like format with a sign, an
+     11 bit mantissa and a 2 bit exponent - and because mantissa times
+     scaler always decodes to the same value, the stage preserves the
+     level of every sample exactly. It limits PRECISION, not loudness.
 
-   The exponent is pure feed-forward from the block peak, so the stage
-   cannot clip: a louder peak immediately reduces the exponent (attack),
-   after the signal quiets down the exponent rises by one step (6 dB)
-   every RELEASE_HOLD blocks (release). Like on the DX7 the gain steps
-   are powers of two - but while the DX7 time-multiplexes 16 voices
-   through one 12 bit DAC, all voices share one bus here, so the
-   exponent range is wider than 4 bits.
+   That last point is the whole difference to a loudness normalizer:
+   the original never changes the gain. Any AGC would pump and is
+   therefore not what this stage is about.
 
-   Pure integer math: one per-block bit-width scan, per sample only a
-   shift (no multiply, no divide, no table, no float).
+   This class is the integer equivalent: every voice sample is
+   quantized through the DX7 voice DAC format BEFORE the voices are
+   summed (like the time multiplexed hardware). It is stateless - no
+   attack, no release, no target, no pumping possible by design.
 
-   Input domain: the summed voices, pcm = engine >> 9 (the full 24 bit
-   engine range on a 2^19 scale, see Dexed::getSamples()).
+   The frame is anchored to the pcm window (frame full scale = 2^19
+   pcm), so the loudest voices sit at the two leading zeros design
+   point of the hardware shifter: relative quantization error ~2^-9
+   for loud voices, exact reproduction below 1/16 of the frame (the
+   shifter caps at 3 positions). The frame mapping itself rounds to
+   the nearest frame step (<= 16 pcm, 1 int16 LSB).
+
+   Pure integer math: per sample only shifts and one leading zero scan.
+
+   Input: one voice sample, pcm = engine >> 9 (the 2^19 scale, see
+   Dexed::getSamples()).
 
    MIT License.  use at your own risk.
 */
@@ -38,95 +58,63 @@
 
 #include <stdint.h>
 
-// the block peak is scaled into [2^18, 2^19) pcm units, i.e. the upper
-// half of the int16 range after the final >> 4
-#define NORMALIZER_EXP_MIN   (-16)
-#define NORMALIZER_EXP_MAX   19
-// release: one exponent step (6 dB) per RELEASE_HOLD blocks (~23 ms)
-#define NORMALIZER_RELEASE_HOLD 16
+// the DX7 voice sample frame: 15 bit signed (sign + 14 magnitude
+// bits), anchored so the frame full scale is the pcm window (2^19)
+#define NORMALIZER_FRAME_SHIFT 5
+// the DAC: 12 bit signed mantissa, the shifter discards up to three
+// leading zero bits and keeps two of them (see header comment)
+#define NORMALIZER_MANTISSA_BITS 12
+#define NORMALIZER_MAX_SHIFT     3
+#define NORMALIZER_KEPT_ZEROS    2
 
 class Normalizer
 {
   public:
     Normalizer() { reset(); };
 
-    void reset(void)
+    void reset(void){}; // the DX7 output stage is stateless
+
+    // quantizes one voice sample like the DX7 voice DAC would:
+    // level preserving, only the precision is limited
+    int32_t process(int32_t v)
     {
-      exponent = 0; // unity: pcm passes 1:1 (the >> 4 at the output)
-      hold = 0;
+      // into the 15 bit voice sample frame (round to nearest step)
+      int32_t s = (v + (1 << (NORMALIZER_FRAME_SHIFT - 1))) >> NORMALIZER_FRAME_SHIFT;
+
+      int32_t a = s >= 0 ? s : -s;
+      if (a == 0)
+        return 0;
+
+      // leading zeros after the sign bit; the shifter discards up to
+      // three of them and keeps two
+      int lz = 0;
+      int32_t p = a;
+      while (p < (1 << 13))
+      {
+        p <<= 1;
+        lz++;
+      }
+      int k = lz - NORMALIZER_KEPT_ZEROS;
+      if (k < 0)
+        k = 0;
+      else if (k > NORMALIZER_MAX_SHIFT)
+        k = NORMALIZER_MAX_SHIFT;
+
+      // the 12 bit mantissa is the top of the shifted frame: the low
+      // (3 - k) bits are dropped, that is the only error. The
+      // represented value stays the same - in hardware the external
+      // scaler divides the DAC output back by 2^k
+      int d = 3 - k;
+      int32_t q = (s >> d) << d;
+
+      // mantissa saturation like the 12 bit 2's complement DAC
+      if (q > (2047 << 3)) // frame full scale: 2047 * 8
+        q = 2047 << 3;
+      else if (q < -16384) // -2048 << 3
+        q = -16384;
+
+      return q << NORMALIZER_FRAME_SHIFT;
     };
-
-    // scales pcm[] in place by 2^exponent (block floating point)
-    void process(int32_t *pcm, uint16_t len)
-    {
-      int32_t peak = 0;
-      for (uint16_t i = 0; i < len; i++)
-      {
-        int32_t v = pcm[i] >= 0 ? pcm[i] : -pcm[i];
-        if (v > peak)
-          peak = v;
-      }
-
-      if (peak > 0)
-      {
-        // hb = floor(log2(peak))
-        int hb = 0;
-        int32_t p = peak;
-        while (p > 1)
-        {
-          p >>= 1;
-          hb++;
-        }
-
-        // peak * 2^target in [2^18, 2^19): the upper half of int16
-        int32_t target = 18 - hb;
-        if (target < NORMALIZER_EXP_MIN)
-          target = NORMALIZER_EXP_MIN;
-        if (target > NORMALIZER_EXP_MAX)
-          target = NORMALIZER_EXP_MAX;
-
-        if (target < exponent)
-        {
-          exponent = target; // attack: immediate, feed-forward, clip-free
-          hold = 0;
-        }
-        else if (target > exponent)
-        {
-          if (++hold >= NORMALIZER_RELEASE_HOLD)
-          {
-            exponent++;
-            hold = 0;
-          }
-        }
-        else
-          hold = 0;
-      }
-      // silence (peak == 0): hold the exponent, output stays silent
-
-      for (uint16_t i = 0; i < len; i++)
-      {
-        int32_t s = pcm[i];
-        int32_t o;
-        if (exponent >= 0)
-          o = s << exponent; // safe: peak << exponent < 2^19 (feed-forward)
-        else
-        {
-          uint8_t k = -exponent;
-          o = (s >= 0) ? ((s + (1 << (k - 1))) >> k) : -((-s + (1 << (k - 1))) >> k);
-        }
-        if (o > 524287)      // 2^19 - 1: the pcm window top (the final
-          o = 524287;        // >> 4 in Dexed::getSamples() makes int16)
-        else if (o < -524288)
-          o = -524288;
-        pcm[i] = o;
-      }
-    };
-
-    int8_t getExponent(void) { return exponent; };
-
-  private:
-    int8_t exponent;
-    uint16_t hold;
 };
 
 #endif // _NORMALIZER_H

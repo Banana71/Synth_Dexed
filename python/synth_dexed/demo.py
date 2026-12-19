@@ -235,12 +235,14 @@ def sec_compressor(dexed: Dexed):
 
 
 def sec_normalizer(dexed: Dexed):
-    """DX7-style block floating point output stage, A/B'd mid-stream.
+    """DX7 voice output stage ("4 bit compression"), A/B'd mid-stream.
 
-    The normalizer scales every block by a power of two so quiet
-    passages use the full 16 bit range (see src/normalizer.h). A quiet
-    phrase (velocity 40) makes the effect audible: half the loudness
-    before, full scale after the stage is switched on.
+    With the stage engaged every voice sample is quantized through the
+    DX7's floating point DAC format (12 bit mantissa + scale exponent,
+    per voice, before the mix - see src/normalizer.h). The level of
+    every sample is preserved; what changes is the precision, the same
+    subtle quantization grain the original hardware adds. A quiet
+    phrase (velocity 40) makes it easiest to hear.
     """
     dexed.set_compressor(False)
     dexed.set_normalizer(False)
