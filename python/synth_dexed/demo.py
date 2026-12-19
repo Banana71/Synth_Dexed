@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Synth_Dexed demo program.
 
-Renders a short audio program (~45 s) that demonstrates the Python
+Renders a short audio program (~70 s) that demonstrates the Python
 bindings:
 
   1. init voice    - the plain single-operator INIT VOICE patch
@@ -11,7 +11,9 @@ bindings:
                      integer Q24 fixed point math)
   5. compressor    - same chords with the compressor off and on
                      (integer Q24 fixed point math)
-  6. controllers   - pitch bend, sustain pedal and transpose
+  6. normalizer    - the DX7 voice DAC quantization, A/B'd off/on/off/on
+                     over the same phrase with two voices
+  7. controllers   - pitch bend, sustain pedal and transpose
 
 The result is written as a 16 bit mono WAV file and can optionally be
 played back through the default sound device.
@@ -79,6 +81,28 @@ FM_PIANO = bytes((
     0x3F,                                 # operator enable mask
 ))
 assert len(FM_PIANO) == 156, "FM_PIANO must have exactly 156 bytes"
+
+# DX7 "SYN LEAD" voice, 156 bytes: a sustained two carrier lead
+# (algorithm 4, carriers op1 + op4, slightly detuned), one modulator
+# per carrier chain and a delayed triangle LFO vibrato. The sustain
+# type envelopes make the normalizer's quantization grain easy to
+# hear. OP3/OP6 sit at output level 0 (the operator enable mask of
+# the 156th byte is not consumed by loadVoiceParameters()).
+SYN_LEAD = bytes((
+    99, 99, 99, 99, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,     # OP6 (off)
+    99, 65, 60, 75, 99, 75, 75, 0, 0, 0, 0, 0, 0, 1, 0, 0, 80, 0, 2, 0, 7,   # OP5
+    99, 60, 55, 75, 99, 88, 88, 0, 0, 0, 0, 0, 0, 0, 0, 2, 99, 0, 1, 0, 7,   # OP4 (carrier)
+    99, 99, 99, 99, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,     # OP3 (off)
+    92, 70, 60, 75, 99, 80, 80, 0, 0, 0, 0, 0, 0, 1, 0, 1, 85, 0, 1, 0, 7,   # OP2
+    99, 60, 55, 75, 99, 90, 90, 0, 0, 0, 0, 0, 0, 0, 1, 2, 99, 0, 1, 0, 10,  # OP1 (carrier)
+    99, 99, 99, 99, 50, 50, 50, 50,       # pitch EG rates + levels (flat)
+    4, 0, 0,                              # algorithm, feedback, osc sync
+    45, 0, 4, 0, 0, 0,                    # LFO speed, delay (0: no depth drift), depths, sync, wave
+    3, 24,                                # pitch mod sensitivity, transpose
+    83, 89, 78, 32, 76, 69, 65, 68, 32, 32,  # name ("SYN LEAD")
+    0x3F,
+))
+assert len(SYN_LEAD) == 156, "SYN_LEAD must have exactly 156 bytes"
 
 
 def sec(t: float) -> int:
@@ -230,34 +254,41 @@ def sec_compressor(dexed: Dexed):
             on(t, p, 0.28)
 
     events.append((sec(3.1), lambda: dexed.set_compressor(True)))
-    events.append((sec(3.2), lambda: print("    compressor engaged")))
     return "compressor A/B (off -> on)", render_program(dexed, events, sec(7.0))
 
 
 def sec_normalizer(dexed: Dexed):
-    """DX7 voice output stage ("4 bit compression"), A/B'd mid-stream.
+    """DX7 voice output stage ("4 bit compression"), A/B'd by phrase.
 
-    With the stage engaged every voice sample is quantized through the
-    DX7's floating point DAC format (12 bit mantissa + scale exponent,
-    per voice, before the mix - see src/normalizer.h). The level of
-    every sample is preserved; what changes is the precision, the same
-    subtle quantization grain the original hardware adds. A quiet
-    phrase (velocity 40) makes it easiest to hear.
+    The stage quantizes every voice sample through the DX7's floating
+    point DAC format (12 bit mantissa + scale exponent, per voice,
+    before the mix - see src/normalizer.h). Level and envelope are
+    preserved; what changes is the precision, the subtle quantization
+    grain the original hardware adds. The same phrase is played off,
+    on, off, on for two different voices so the difference can be
+    compared directly. Quiet, sustained notes make the grain easiest
+    to hear.
     """
     dexed.set_compressor(False)
     dexed.set_normalizer(False)
-    prepare_voice(dexed, FM_PIANO)
+
+    phrase = (60, 64, 67, 72, 67)
+    step = 0.42
+    dur = 0.38
+    item = len(phrase) * step + 0.9  # phrase + pause for the release tail
 
     events = []
     on = notes(dexed, events)
-    phrase = (60, 64, 67, 72, 76, 72, 67, 64)
-    step = 0.5
-    for i, p in enumerate(phrase):
-        on(i * step, p, step * 0.9, vel=40)
-
-    events.append((sec(2.3), lambda: dexed.set_normalizer(True)))
-    events.append((sec(2.3), lambda: print("    normalizer engaged")))
-    return "normalizer A/B (off -> on)", render_program(dexed, events, sec(5.0))
+    t = 0.2
+    for voice in (FM_PIANO, SYN_LEAD):
+        events.append((sec(t), lambda v=voice: dexed.load_voice(v)))
+        for state in (False, True, False, True):
+            events.append((sec(t + 0.35), lambda s=state: dexed.set_normalizer(s)))
+            for i, p in enumerate(phrase):
+                on(t + 0.7 + i * step, p, dur, vel=50)
+            t += item
+        t += 1.2  # tail gap: never load a voice over a still sounding note
+    return "normalizer A/B (off on off on, two voices)", render_program(dexed, events, sec(t + 1.0))
 
 
 def sec_controllers(dexed: Dexed):
@@ -276,12 +307,11 @@ def sec_controllers(dexed: Dexed):
     events += ramp(3.4, 4.2, dexed.set_pitchbend, 8191, 0, cast=int)
 
     # 2) sustain pedal: key up while pedal is down keeps the note
+    #    (while the pedal is held, get_num_notes_playing() stays at 2)
     events.append((sec(5.0), lambda: dexed.set_sustain(True)))
     on(5.2, 64, 0.8)
-    events.append((sec(7.2), lambda: print(f"    after keyup, pedal down: {dexed.get_num_notes_playing()} note(s) playing")))
     on(7.4, 67, 0.8)  # second note on top while the first still sustains
     events.append((sec(8.4), lambda: dexed.set_sustain(False)))
-    events.append((sec(9.4), lambda: print(f"    after pedal release:    {dexed.get_num_notes_playing()} note(s) playing")))
 
     # 3) transpose: +12 semitones, motif, then back
     events.append((sec(10.0), lambda: dexed.set_transpose(36)))  # +12
