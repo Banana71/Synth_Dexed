@@ -90,6 +90,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
 
   used_notes=max_notes;
   setMonoMode(false);
+  setUnison(1);
   loadInitVoice();
 
   xrun = 0;
@@ -298,6 +299,13 @@ void Dexed::keydown(uint8_t pitch, uint8_t velo) {
   if ( controllers.portamento_enable_cc && previousKeyDown >= 0 )
     porta = controllers.portamento_cc;
 
+  // unison stack: several detuned voices per note (mono mode takes
+  // precedence - a unison stack is a polyphonic effect)
+  if ( unison_voices > 1 && !monoMode ) {
+    unisonKeydown(pitch, velo, (previousKeyDown >= 0) ? previousKeyDown : pitch, porta);
+    return;
+  }
+
   uint8_t note = currentNote;
   uint8_t keydown_counter = 0;
 
@@ -423,22 +431,27 @@ void Dexed::keydown(uint8_t pitch, uint8_t velo) {
 
 void Dexed::keyup(uint8_t pitch) {
   uint8_t note;
+  bool found = false;
 
   pitch = constrain(pitch, 0, 127);
 
   pitch += data[144] - TRANSPOSE_FIX;
 
-  for (note = 0; note < used_notes; note++) {
-    if ( voices[note].midi_note == pitch && voices[note].keydown ) {
-      voices[note].keydown = false;
-      voices[note].key_pressed_timer = 0;
-
-      break;
+  // a unison stack shares one midi note over several voices: release
+  // all of them, remember the first for the mono/pedal logic below
+  note = 0;
+  for (uint8_t i = 0; i < used_notes; i++) {
+    if ( voices[i].midi_note == pitch && voices[i].keydown ) {
+      if (!found)
+        note = i;
+      found = true;
+      voices[i].keydown = false;
+      voices[i].key_pressed_timer = 0;
     }
   }
 
   // note not found ?
-  if ( note >= used_notes ) {
+  if (!found) {
     return;
   }
 
@@ -460,15 +473,26 @@ void Dexed::keyup(uint8_t pitch) {
     }
   }
 
+  // a unison stack releases all its voices together; without unison
+  // the loop above matched exactly one voice, so this is a no-op there
   if ( voices[note].sostenuted )
     return;
 
   if ( sustain ) {
-    voices[note].sustained = true;
+    for (uint8_t i = 0; i < used_notes; i++) {
+      if ( voices[i].midi_note == pitch && !voices[i].keydown )
+        voices[i].sustained = true;
+    }
   } else if ( hold ) {
-    voices[note].held = true;
+    for (uint8_t i = 0; i < used_notes; i++) {
+      if ( voices[i].midi_note == pitch && !voices[i].keydown )
+        voices[i].held = true;
+    }
   } else {
-    voices[note].dx7_note->keyup();
+    for (uint8_t i = 0; i < used_notes; i++) {
+      if ( voices[i].midi_note == pitch && !voices[i].keydown )
+        voices[i].dx7_note->keyup();
+    }
   }
 }
 
@@ -492,6 +516,107 @@ void Dexed::setMonoMode(bool mode) {
 
   notesOff();
   monoMode = mode;
+}
+
+void Dexed::setUnison(uint8_t voices, const int8_t *detunes) {
+  if (voices > max_notes)
+    voices = max_notes;
+  unison_voices = voices;
+
+  if (detunes != nullptr) {
+    for (uint8_t i = 0; i < voices && i < 16; i++)
+      unison_detune[i] = constrain(detunes[i], -99, 99);
+  } else {
+    // sensible symmetric defaults: the spread grows with the voice
+    // count (8 cents for two voices up to 24 cents total for a full
+    // stack), centered around the played pitch
+    int max_c = voices < 3 ? 8 : (4 + 2 * voices);
+    if (max_c > 24)
+      max_c = 24;
+    for (uint8_t i = 0; i < voices && i < 16; i++) {
+      float pos = (voices > 1) ? (2.0f * i / (voices - 1) - 1.0f) : 0.0f;
+      unison_detune[i] = (int8_t)lroundf(pos * max_c);
+    }
+  }
+}
+
+uint8_t Dexed::getUnison(void) {
+  return unison_voices;
+}
+
+int8_t Dexed::getUnisonDetune(uint8_t voice) {
+  return (voice < 16) ? unison_detune[voice] : 0;
+}
+
+void Dexed::setUnisonDetune(uint8_t voice, int8_t cents) {
+  if (voice < 16)
+    unison_detune[voice] = constrain(cents, -99, 99);
+}
+
+// unison: place the same note on several voices, each detuned by its
+// own offset (see setUnison). Free slots are preferred; the oldest
+// sounding voices are stolen when not enough are free.
+void Dexed::unisonKeydown(uint8_t pitch, uint8_t velo, int32_t srcnote, int32_t porta) {
+  uint8_t n = unison_voices;
+  if (n > used_notes)
+    n = used_notes;
+  if (n < 1)
+    n = 1;
+
+  uint8_t slots[16];
+  uint8_t count = 0;
+
+  for (uint8_t i = 0; i < used_notes && count < n; i++) {
+    if (!voices[i].keydown && !voices[i].sostenuted && !voices[i].live)
+      slots[count++] = i;
+  }
+  while (count < n) {
+    uint8_t oldest = 0;
+    uint32_t min_timer = 0xffffffff;
+    bool found = false;
+    for (uint8_t i = 0; i < used_notes; i++) {
+      bool taken = false;
+      for (uint8_t j = 0; j < count; j++) {
+        if (slots[j] == i) {
+          taken = true;
+          break;
+        }
+      }
+      if (!taken && voices[i].key_pressed_timer < min_timer) {
+        min_timer = voices[i].key_pressed_timer;
+        oldest = i;
+        found = true;
+      }
+    }
+    if (!found)
+      break;
+    voices[oldest].keydown = false;
+    voices[oldest].sustained = false;
+    voices[oldest].sostenuted = false;
+    voices[oldest].held = false;
+    voices[oldest].live = false;
+    voices[oldest].key_pressed_timer = 0;
+    slots[count++] = oldest;
+  }
+  if (count == 0)
+    return;
+
+  for (uint8_t j = 0; j < count; j++) {
+    uint8_t s = slots[j];
+    voices[s].midi_note = pitch;
+    voices[s].velocity = velo;
+    voices[s].sustained = sustain;
+    voices[s].sostenuted = false;
+    voices[s].held = hold;
+    voices[s].keydown = true;
+    voices[s].live = true;
+    voices[s].dx7_note->init(data, pitch, velo, srcnote, porta, &controllers, unison_detune[j]);
+    if (data[136])
+      voices[s].dx7_note->oscSync();
+    voices[s].key_pressed_timer = millis();
+  }
+  currentNote = (slots[count - 1] + 1) % used_notes;
+  lfo.keydown();
 }
 
 void Dexed::setNoteRefreshMode(bool mode) {

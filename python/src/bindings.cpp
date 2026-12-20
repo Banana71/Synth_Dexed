@@ -127,6 +127,24 @@ public:
 
     void set_mono_mode(bool mode) { dexed_.setMonoMode(mode); }
     bool get_mono_mode() { return dexed_.getMonoMode(); }
+
+    void set_unison(uint8_t voices, py::object detunes)
+    {
+      if (detunes.is_none())
+      {
+        dexed_.setUnison(voices);
+        return;
+      }
+      int8_t buf[16] = {0};
+      auto list = detunes.cast<py::sequence>();
+      size_t n = std::min(list.size(), (size_t)16);
+      for (size_t i = 0; i < n; i++)
+        buf[i] = (int8_t)list[i].cast<int>();
+      dexed_.setUnison(voices, buf);
+    }
+    uint8_t get_unison() { return dexed_.getUnison(); }
+    int get_unison_detune(uint8_t voice) { return dexed_.getUnisonDetune(voice); }
+    void set_unison_detune(uint8_t voice, int8_t cents) { dexed_.setUnisonDetune(voice, cents); }
     void set_mod_wheel_range(uint8_t range) { dexed_.setModWheelRange(range); }
     uint8_t get_mod_wheel_range() { return dexed_.getModWheelRange(); }
     void set_mod_wheel_target(uint8_t target) { dexed_.setModWheelTarget(target); }
@@ -301,6 +319,19 @@ PYBIND11_MODULE(_synth_dexed, m) {
              "Mono mode: one voice, legato state transfer between notes, "
              "highest note priority (setMonoMode kills all sounding notes)")
         .def("get_mono_mode", &PyDexed::get_mono_mode)
+        .def("set_unison", &PyDexed::set_unison, py::arg("voices"),
+             py::arg("detunes") = py::none(),
+             "Unison stack: 1 = off, 2..max_notes voices on every note, "
+             "each detuned by its own offset. detunes optionally takes a "
+             "list of per-voice cent offsets (defaults: a symmetric "
+             "spread that grows with the voice count). Mono mode takes "
+             "precedence over unison")
+        .def("get_unison", &PyDexed::get_unison,
+             "Number of unison voices (1 = unison off)")
+        .def("get_unison_detune", &PyDexed::get_unison_detune, py::arg("voice"),
+             "Detune of one unison voice in cents")
+        .def("set_unison_detune", &PyDexed::set_unison_detune, py::arg("voice"),
+             py::arg("cents"), "Detune of one unison voice in cents")
         .def("set_mod_wheel_range", &PyDexed::set_mod_wheel_range, py::arg("range"))
         .def("get_mod_wheel_range", &PyDexed::get_mod_wheel_range)
         .def("set_mod_wheel_target", &PyDexed::set_mod_wheel_target, py::arg("target"))

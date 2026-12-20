@@ -22,6 +22,8 @@ PIANO" patch, that demonstrates the Python bindings:
                      (amp tremolo + pitch vibrato) and aftertouch
  10. mono          - mono mode: legato state transfer vs polyphonic
                      attacks, keyup fallback, mono + portamento
+ 11. unison        - unison stack: 1 / 2 / 4 / 8 detuned voices per
+                     note, defaults and a wide custom spread
 
 The result is written as a 16 bit mono WAV file and can optionally be
 played back through the default sound device.
@@ -71,7 +73,7 @@ PHASE_GAP = 1.0        # seconds of silence between A/B phases
 
 ENGINES = (("MSFA", 0), ("MKI", 1), ("OPL", 2))
 SECTION_ORDER = ("init", "piano", "engines", "filter", "compressor", "output_stage",
-                 "velocity", "portamento", "controllers", "mono")
+                 "velocity", "portamento", "controllers", "mono", "unisono")
 
 # DX7 "FM PIANO" voice, 156 bytes. The last byte is the operator
 # enable mask; loadVoiceParameters() only consumes the first 155
@@ -328,6 +330,48 @@ def sec_velocity(dexed):
     return "velocity 127, output stage off / on / 16 voices", render_program(dexed, events, sec(t + 0.8))
 
 
+def sec_unison(dexed):
+    """Unison stack: several detuned voices per note.
+
+    The same note is played with 1 (off), 2, 4 and 8 unison voices -
+    each detuned by its own cent offset (symmetric defaults that grow
+    with the voice count) - and finally with a wide custom spread.
+    The detuned voices beat against each other, which fattens the
+    tone the more voices are stacked.
+    """
+    dexed.set_compressor(False)
+    dexed.set_output_stage(False)
+    dexed.set_portamento(0, 0, 0)
+    dexed.load_voice(FM_PIANO)
+    dexed.render(CHUNK)  # consume the pending voice refresh
+
+    events = []
+    on = notes(dexed, events)
+    t = 0.3
+
+    passes = (
+        (1, None),                                   # unison off (reference)
+        (2, None),                                   # +- 8 cents
+        (4, None),                                   # -12/-4/+4/+12
+        (8, None),                                   # -20 .. +20
+        (8, (-25, -18, -11, -4, 4, 11, 18, 25)),     # wide custom spread
+    )
+    for voices, detunes in passes:
+        if detunes is None:
+            events.append((sec(t - 0.4),
+                           lambda n=voices: dexed.set_unison(n)))
+        else:
+            events.append((sec(t - 0.4),
+                           lambda n=voices, d=detunes: dexed.set_unison(n, list(d))))
+        on(t, 60, 1.0, vel=110)
+        on(t + 1.2, 67, 1.0, vel=110)
+        t += 3.2
+
+    events.append((sec(t - 0.4), lambda: dexed.set_unison(1)))
+    return "unison stack: 1 / 2 / 4 / 8 voices / wide detune", \
+        render_program(dexed, events, sec(t + 1.0))
+
+
 def sec_mono(dexed):
     """Mono mode: one voice, legato state transfer, note priority.
 
@@ -556,6 +600,8 @@ def build_program(dexed: Dexed, engine: str | None, only: str | None) -> list:
         sections.append(sec_controllers(dexed))
     if want("mono"):
         sections.append(sec_mono(dexed))
+    if want("unisono"):
+        sections.append(sec_unison(dexed))
 
     if not sections:
         sys.exit(f"unknown section, choose one of: {', '.join(SECTION_ORDER)}")

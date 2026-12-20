@@ -156,7 +156,7 @@ Dx7Note::Dx7Note() {
 }
 
 //void Dx7Note::init(const uint8_t patch[156], int midinote, int velocity) {
-void Dx7Note::init(const uint8_t patch[156], int midinote, int velocity, int srcnote, int porta, const Controllers *ctrls) {
+void Dx7Note::init(const uint8_t patch[156], int midinote, int velocity, int srcnote, int porta, const Controllers *ctrls, int unison_detune) {
   int rates[4];
   int levels[4];
   for (int op = 0; op < 6; op++) {
@@ -182,6 +182,10 @@ void Dx7Note::init(const uint8_t patch[156], int midinote, int velocity, int src
     int fine = patch[off + 19];
     int detune = patch[off + 20];
     int32_t freq = osc_freq(midinote, mode, coarse, fine, detune);
+    // unison voice detune: cents -> Q24 log frequency, one cent is
+    // (1 << 24) / 1200 pitch units (the format is linear in cents)
+    if (unison_detune != 0)
+      freq += (int32_t)((int64_t)unison_detune * ((1 << 24) / 1200));
     opMode[op] = mode;
     basepitch_[op] = freq;
     ampmodsens_[op] = ampmodsenstab[patch[off + 14] & 3];
@@ -190,7 +194,10 @@ void Dx7Note::init(const uint8_t patch[156], int midinote, int velocity, int src
     if (porta < 0 || porta >= 128 || srcnote == midinote) {
       porta_curpitch_[op] = freq;
     } else {
-      porta_curpitch_[op] = osc_freq(srcnote, mode, coarse, fine, detune);
+      int32_t srcfreq = osc_freq(srcnote, mode, coarse, fine, detune);
+      if (unison_detune != 0)
+        srcfreq += (int32_t)((int64_t)unison_detune * ((1 << 24) / 1200));
+      porta_curpitch_[op] = srcfreq;
     }
   }
   for (int i = 0; i < 4; i++) {

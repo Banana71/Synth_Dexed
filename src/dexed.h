@@ -176,6 +176,10 @@ class Dexed
     void deactivate(void);
     bool getMonoMode(void);
     void setMonoMode(bool mode);
+    void setUnison(uint8_t voices, const int8_t *detunes = nullptr);
+    uint8_t getUnison(void);
+    int8_t getUnisonDetune(uint8_t voice);
+    void setUnisonDetune(uint8_t voice, int8_t cents);
     void setNoteRefreshMode(bool mode);
     uint8_t getMaxNotes(void);
     void doRefreshVoice(void);
@@ -385,6 +389,8 @@ class Dexed
     bool sostenuto;
     bool hold;
     bool monoMode;
+    uint8_t unison_voices;
+    int8_t unison_detune[16];
     bool noteRefreshMode;
     bool refreshVoice;
     uint8_t engineType;
@@ -394,6 +400,7 @@ class Dexed
     EngineMkI* engineMkI;
     EngineOpl* engineOpl;
     void getSamples(int16_t* buffer, uint16_t n_samples);
+    void unisonKeydown(uint8_t pitch, uint8_t velo, int32_t srcnote, int32_t porta);
     bool use_compressor;
     bool use_output_stage;
     OutputStage output_stage;
