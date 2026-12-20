@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Synth_Dexed demo program.
 
-Renders a short audio program (~70 s) that demonstrates the Python
-bindings:
+Renders a short audio program (~120 s), all of it on the DX7 "FM
+PIANO" patch, that demonstrates the Python bindings:
 
   1. init voice    - the plain single-operator INIT VOICE patch
   2. piano         - the FM piano patch with melody and chords
@@ -11,9 +11,15 @@ bindings:
                      integer Q24 fixed point math)
   5. compressor    - same chords with the compressor off and on
                      (integer Q24 fixed point math)
-  6. normalizer    - the DX7 voice DAC quantization, A/B'd off/on/off/on
-                     over the same phrase with two voices
-  7. controllers   - pitch bend, sustain pedal and transpose
+  6. output stage  - the DX7 voice DAC quantization, A/B'd off/on/off/on
+                     over the same phrase (quiet, so the grain is
+                     audible)
+  7. velocity      - dense chords and a 16 voice wall at full MIDI
+                     velocity (127), output stage off and on
+  8. portamento    - the same phrase with portamento off, on and as
+                     glissando (semitone quantized glide)
+  9. controllers   - pitch bend, sustain pedal, transpose, mod wheel
+                     (amp tremolo + pitch vibrato) and aftertouch
 
 The result is written as a 16 bit mono WAV file and can optionally be
 played back through the default sound device.
@@ -57,11 +63,13 @@ except ImportError as exc:
 
 SAMPLE_RATE = 44100
 CHUNK = 128            # samples per render() call
-SECTION_GAP = 0.4      # seconds of silence between sections
+SECTION_GAP = 1.2      # seconds of silence between sections
 PEAK_TARGET = 0.9      # output is scaled down if it exceeds this
+PHASE_GAP = 1.0        # seconds of silence between A/B phases
 
 ENGINES = (("MSFA", 0), ("MKI", 1), ("OPL", 2))
-SECTION_ORDER = ("init", "piano", "engines", "filter", "compressor", "normalizer", "controllers")
+SECTION_ORDER = ("init", "piano", "engines", "filter", "compressor", "output_stage",
+                 "velocity", "portamento", "controllers")
 
 # DX7 "FM PIANO" voice, 156 bytes. The last byte is the operator
 # enable mask; loadVoiceParameters() only consumes the first 155
@@ -81,28 +89,6 @@ FM_PIANO = bytes((
     0x3F,                                 # operator enable mask
 ))
 assert len(FM_PIANO) == 156, "FM_PIANO must have exactly 156 bytes"
-
-# DX7 "SYN LEAD" voice, 156 bytes: a sustained two carrier lead
-# (algorithm 4, carriers op1 + op4, slightly detuned), one modulator
-# per carrier chain and a delayed triangle LFO vibrato. The sustain
-# type envelopes make the normalizer's quantization grain easy to
-# hear. OP3/OP6 sit at output level 0 (the operator enable mask of
-# the 156th byte is not consumed by loadVoiceParameters()).
-SYN_LEAD = bytes((
-    99, 99, 99, 99, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,     # OP6 (off)
-    99, 65, 60, 75, 99, 75, 75, 0, 0, 0, 0, 0, 0, 1, 0, 0, 80, 0, 2, 0, 7,   # OP5
-    99, 60, 55, 75, 99, 88, 88, 0, 0, 0, 0, 0, 0, 0, 0, 2, 99, 0, 1, 0, 7,   # OP4 (carrier)
-    99, 99, 99, 99, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,     # OP3 (off)
-    92, 70, 60, 75, 99, 80, 80, 0, 0, 0, 0, 0, 0, 1, 0, 1, 85, 0, 1, 0, 7,   # OP2
-    99, 60, 55, 75, 99, 90, 90, 0, 0, 0, 0, 0, 0, 0, 1, 2, 99, 0, 1, 0, 10,  # OP1 (carrier)
-    99, 99, 99, 99, 50, 50, 50, 50,       # pitch EG rates + levels (flat)
-    4, 0, 0,                              # algorithm, feedback, osc sync
-    45, 0, 4, 0, 0, 0,                    # LFO speed, delay (0: no depth drift), depths, sync, wave
-    3, 24,                                # pitch mod sensitivity, transpose
-    83, 89, 78, 32, 76, 69, 65, 68, 32, 32,  # name ("SYN LEAD")
-    0x3F,
-))
-assert len(SYN_LEAD) == 156, "SYN_LEAD must have exactly 156 bytes"
 
 
 def sec(t: float) -> int:
@@ -257,43 +243,123 @@ def sec_compressor(dexed: Dexed):
     return "compressor A/B (off -> on)", render_program(dexed, events, sec(7.0))
 
 
-def sec_normalizer(dexed: Dexed):
+def sec_output_stage(dexed: Dexed):
     """DX7 voice output stage ("4 bit compression"), A/B'd by phrase.
 
     The stage quantizes every voice sample through the DX7's floating
     point DAC format (12 bit mantissa + scale exponent, per voice,
-    before the mix - see src/normalizer.h). Level and envelope are
+    before the mix - see src/output_stage.h). Level and envelope are
     preserved; what changes is the precision, the subtle quantization
     grain the original hardware adds. The same phrase is played off,
-    on, off, on for two different voices so the difference can be
-    compared directly. Quiet, sustained notes make the grain easiest
-    to hear.
+    on, off, on so the difference can be compared directly. Quiet,
+    sustained notes make the grain easiest to hear.
     """
     dexed.set_compressor(False)
-    dexed.set_normalizer(False)
+    dexed.set_output_stage(False)
+    dexed.load_voice(FM_PIANO)
+    dexed.render(CHUNK)  # consume the pending voice refresh
 
     phrase = (60, 64, 67, 72, 67)
     step = 0.42
     dur = 0.38
-    item = len(phrase) * step + 0.9  # phrase + pause for the release tail
+    item = len(phrase) * step + 1.2  # phrase + pause for the release tail
 
     events = []
     on = notes(dexed, events)
     t = 0.2
-    for voice in (FM_PIANO, SYN_LEAD):
-        events.append((sec(t), lambda v=voice: dexed.load_voice(v)))
-        for state in (False, True, False, True):
-            events.append((sec(t + 0.35), lambda s=state: dexed.set_normalizer(s)))
-            for i, p in enumerate(phrase):
-                on(t + 0.7 + i * step, p, dur, vel=50)
-            t += item
-        t += 1.2  # tail gap: never load a voice over a still sounding note
-    return "normalizer A/B (off on off on, two voices)", render_program(dexed, events, sec(t + 1.0))
+    for state in (False, True, False, True):
+        events.append((sec(t + 0.35), lambda s=state: dexed.set_output_stage(s)))
+        for i, p in enumerate(phrase):
+            on(t + 0.7 + i * step, p, dur, vel=50)
+        t += item
+    return "DX7 output stage A/B (off on off on)", render_program(dexed, events, sec(t + 1.0))
+
+
+def sec_velocity(dexed):
+    """Full MIDI velocity (127) with the output stage on.
+
+    The loudest case for the output stage: dense chords at velocity
+    127 push the summed voices towards the 2^19 pcm window. With the
+    DX7 voice DAC quantization engaged (per voice, level preserving)
+    the peaks stay inside int16 - the section renders the same chord
+    wall output stage off and on so the level can be compared directly.
+
+    Note: the engine places a full velocity voice at ~1/16 of the pcm
+    window (the DX7 voice frame headroom, see Dexed::getSamples()), so
+    the walls fit without clipping; the gain 0.75 keeps a little extra
+    margin for the low register walls, which carry the most energy.
+    """
+    dexed.set_compressor(False)
+    dexed.set_output_stage(False)
+    dexed.set_portamento(0, 0, 0)
+    dexed.set_gain(0.75)
+
+    events = []
+    on = notes(dexed, events)
+    t = 0.2
+    events.append((sec(t), lambda: dexed.load_voice(FM_PIANO)))
+    t += 0.6
+
+    # dense chord walls, everything at full velocity
+    chord_low = (36, 43, 48, 55, 60, 64, 67, 72)
+    chord_high = (60, 64, 67, 72, 76, 79, 84, 88)
+    for state in (False, True):
+        events.append((sec(t - 0.3),
+                       lambda s=state: dexed.set_output_stage(s)))
+        # low wall: one bar, all voices at once
+        for p in chord_low:
+            on(t, p, 1.6, vel=127)
+        # rolling high wall: staggered entries, still 8 voices
+        for i, p in enumerate(chord_high):
+            on(t + 1.8 + i * 0.12, p, 1.0, vel=127)
+        t += 5.2  # phase + a full second of silence to separate them
+
+    # final: the maximum case - 16 voices at once, velocity 127
+    events.append((sec(t - 0.3), lambda: dexed.set_output_stage(True)))
+    chord16 = (36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96)
+    for i, p in enumerate(chord16):
+        on(t + i * 0.02, p, 2.2, vel=127)
+    t += 3.2
+
+    events.append((sec(t), lambda: dexed.set_gain(1.0)))  # reset for the next sections
+
+    return "velocity 127, output stage off / on / 16 voices", render_program(dexed, events, sec(t + 0.8))
+
+
+def sec_portamento(dexed):
+    """Portamento and glissando, A/B'd between passes.
+
+    Every pass plays the same ascending phrase; the first pass has
+    portamento off, the second glides continuously to the next note
+    and the third quantizes the glide to whole semitones (glissando).
+    """
+    dexed.set_compressor(False)
+    dexed.set_output_stage(False)
+    dexed.set_portamento(0, 0, 0)  # off
+    dexed.load_voice(FM_PIANO)
+    dexed.render(CHUNK)  # consume the pending voice refresh
+
+    events = []
+    on = notes(dexed, events)
+    t = 0.3
+
+    phrase = (48, 55, 60, 67)
+    step = 1.3
+    # NOTE: setPortamento enables the glide whenever portamento_time > 0,
+    # even with mode 0 - the "off" pass must pass time = 0 as well
+    for mode, gliss, ptime in ((0, 0, 0), (1, 0, 90), (1, 1, 90)):
+        events.append((sec(t - 0.6),
+                       lambda m=mode, g=gliss, p=ptime: dexed.set_portamento(m, g, p)))
+        for i, pnote in enumerate(phrase):
+            on(t + i * step, pnote, step * 0.85, vel=90)
+        t += len(phrase) * step + 1.0  # phrase + pause between passes
+    return "portamento: off / glide / glissando", render_program(dexed, events, sec(t + 0.8))
 
 
 def sec_controllers(dexed: Dexed):
     dexed.set_compressor(False)
-    dexed.set_normalizer(False)
+    dexed.set_output_stage(False)
+    dexed.set_portamento(0, 0, 0)  # the portamento section leaves it on
     prepare_voice(dexed, FM_PIANO)
     dexed.set_pitchbend_range(2)
 
@@ -320,7 +386,46 @@ def sec_controllers(dexed: Dexed):
         on(10.2 + i * 0.4, p, 0.36)
     events.append((sec(12.2), lambda: dexed.set_transpose(24)))  # back to normal
 
-    return "pitch bend, sustain pedal, transpose", render_program(dexed, events, sec(13.5))
+    # 4) mod wheel and aftertouch on the FM piano: the mod wheel first
+    #    tremolos the level (amp target), then bends it (pitch target,
+    #    vibrato), then aftertouch takes over the amp. The piano decays,
+    #    so every step gets a fresh strike and the modulation depth
+    #    grows from strike to strike. Amp mod needs the carrier
+    #    sensitivity enabled (data byte 119 = op1, 14 = op6).
+    def mw(v):
+        dexed.set_mod_wheel(int(v))
+        dexed.refresh_controllers()  # value setters do not refresh
+
+    def at(v):
+        dexed.set_aftertouch(int(v))
+        dexed.refresh_controllers()
+
+    def enable_amp_mod():
+        dexed.set_voice_data_element(119, 3)  # op1 amp mod sensitivity
+        dexed.set_voice_data_element(14, 3)   # op6 amp mod sensitivity
+        dexed.refresh_voice()
+        dexed.render(CHUNK)  # consume the pending voice refresh
+
+    events.append((sec(12.4), lambda: dexed.set_mw_controller(99, 2, 0)))  # amp
+    events.append((sec(12.4), enable_amp_mod))
+    # amp: the depth grows over four fresh strikes
+    for i, strike in enumerate((0.0, 1.2, 2.4, 3.6)):
+        mw(int(i * 127 / 3))
+        on(12.8 + strike, 60, 0.9, vel=100)
+    # pitch: the same strikes with a growing vibrato
+    events.append((sec(18.2), lambda: dexed.set_mw_controller(99, 1, 0)))  # pitch
+    for i, strike in enumerate((0.0, 1.2, 2.4, 3.6)):
+        mw(int(i * 127 / 3))
+        on(18.6 + strike, 60, 0.9, vel=100)
+    # aftertouch: amp again, growing over four strikes
+    events.append((sec(23.4), lambda: dexed.set_at_controller(99, 2, 0)))  # amp
+    for i, strike in enumerate((0.0, 1.2, 2.4, 3.6)):
+        at(int(i * 127 / 3))
+        on(23.8 + strike, 60, 0.9, vel=100)
+    events.append((sec(28.4), lambda: dexed.set_mod_wheel(0)))
+    events.append((sec(28.4), lambda: dexed.refresh_controllers()))
+
+    return "controllers: bend, pedal, transpose, modwheel", render_program(dexed, events, sec(29.4))
 
 
 # ----------------------------------------------------------------------
@@ -378,8 +483,12 @@ def build_program(dexed: Dexed, engine: str | None, only: str | None) -> list:
         sections.append(sec_filter(dexed))
     if want("compressor"):
         sections.append(sec_compressor(dexed))
-    if want("normalizer"):
-        sections.append(sec_normalizer(dexed))
+    if want("output_stage"):
+        sections.append(sec_output_stage(dexed))
+    if want("velocity"):
+        sections.append(sec_velocity(dexed))
+    if want("portamento"):
+        sections.append(sec_portamento(dexed))
     if want("controllers"):
         sections.append(sec_controllers(dexed))
 
@@ -416,9 +525,16 @@ def main() -> None:
     audio = np.concatenate(parts)
 
     peak = float(np.max(np.abs(audio)))
-    if peak > PEAK_TARGET:
-        print(f"\npeak {peak:.3f} exceeds {PEAK_TARGET}, scaling down")
+    if peak > 0:
+        # normalize the program to PEAK_TARGET in both directions:
+        # the engine places a single voice well below full scale (the
+        # DX7 voice frame headroom), so without the boost the program
+        # would render far too quiet
         audio = audio * (PEAK_TARGET / peak)
+        if peak > PEAK_TARGET:
+            print(f"\npeak {peak:.3f} exceeds {PEAK_TARGET}, scaling down")
+        else:
+            print(f"\nnormalized to {PEAK_TARGET} (raw peak {peak:.3f})")
 
     write_wav(args.output, audio)
     print(f"\nwrote {args.output} ({len(audio) / SAMPLE_RATE:.1f} s, 16 bit mono)")
