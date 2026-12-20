@@ -1,6 +1,6 @@
 /*
 
-   Normalizer - DX7 voice output stage ("4 bit compression") for Dexed.
+   OutputStage - DX7 voice output stage ("4 bit compression") for Dexed.
 
    dronus on the original (Dexed issue #511, "Emulate DX7 floating
    point DAC in Mark I engine"): "The original Yamaha DX7 uses a
@@ -29,9 +29,10 @@
      scaler always decodes to the same value, the stage preserves the
      level of every sample exactly. It limits PRECISION, not loudness.
 
-   That last point is the whole difference to a loudness normalizer:
-   the original never changes the gain. Any AGC would pump and is
-   therefore not what this stage is about.
+   That last point is the whole difference to a loudness normalizer
+   (an earlier implementation of this stage was exactly that and it
+   pumped): the original never changes the gain. Any AGC would pump
+   and is therefore not what this stage is about.
 
    This class is the integer equivalent: every voice sample is
    quantized through the DX7 voice DAC format BEFORE the voices are
@@ -53,24 +54,24 @@
    MIT License.  use at your own risk.
 */
 
-#ifndef _NORMALIZER_H
-#define _NORMALIZER_H
+#ifndef _OUTPUT_STAGE_H
+#define _OUTPUT_STAGE_H
 
 #include <stdint.h>
 
 // the DX7 voice sample frame: 15 bit signed (sign + 14 magnitude
 // bits), anchored so the frame full scale is the pcm window (2^19)
-#define NORMALIZER_FRAME_SHIFT 5
+#define OUTPUT_STAGE_FRAME_SHIFT 5
 // the DAC: 12 bit signed mantissa, the shifter discards up to three
 // leading zero bits and keeps two of them (see header comment)
-#define NORMALIZER_MANTISSA_BITS 12
-#define NORMALIZER_MAX_SHIFT     3
-#define NORMALIZER_KEPT_ZEROS    2
+#define OUTPUT_STAGE_MANTISSA_BITS 12
+#define OUTPUT_STAGE_MAX_SHIFT     3
+#define OUTPUT_STAGE_KEPT_ZEROS    2
 
-class Normalizer
+class OutputStage
 {
   public:
-    Normalizer() { reset(); };
+    OutputStage() { reset(); };
 
     void reset(void){}; // the DX7 output stage is stateless
 
@@ -79,7 +80,7 @@ class Normalizer
     int32_t process(int32_t v)
     {
       // into the 15 bit voice sample frame (round to nearest step)
-      int32_t s = (v + (1 << (NORMALIZER_FRAME_SHIFT - 1))) >> NORMALIZER_FRAME_SHIFT;
+      int32_t s = (v + (1 << (OUTPUT_STAGE_FRAME_SHIFT - 1))) >> OUTPUT_STAGE_FRAME_SHIFT;
 
       int32_t a = s >= 0 ? s : -s;
       if (a == 0)
@@ -94,11 +95,11 @@ class Normalizer
         p <<= 1;
         lz++;
       }
-      int k = lz - NORMALIZER_KEPT_ZEROS;
+      int k = lz - OUTPUT_STAGE_KEPT_ZEROS;
       if (k < 0)
         k = 0;
-      else if (k > NORMALIZER_MAX_SHIFT)
-        k = NORMALIZER_MAX_SHIFT;
+      else if (k > OUTPUT_STAGE_MAX_SHIFT)
+        k = OUTPUT_STAGE_MAX_SHIFT;
 
       // the 12 bit mantissa is the top of the shifted frame: the low
       // (3 - k) bits are dropped, that is the only error. The
@@ -113,8 +114,8 @@ class Normalizer
       else if (q < -16384) // -2048 << 3
         q = -16384;
 
-      return q << NORMALIZER_FRAME_SHIFT;
+      return q << OUTPUT_STAGE_FRAME_SHIFT;
     };
 };
 
-#endif // _NORMALIZER_H
+#endif // _OUTPUT_STAGE_H

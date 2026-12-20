@@ -104,6 +104,31 @@ public:
     void set_pitchbend(int16_t value) { dexed_.setPitchbend(value); }
     int16_t get_pitchbend() { return dexed_.getPitchbend(); }
 
+    void set_portamento(uint8_t mode, uint8_t glissando, uint8_t time)
+    {
+      dexed_.setPortamento(mode, glissando, time);
+    }
+    uint8_t get_portamento_mode() { return dexed_.getPortamentoMode(); }
+    uint8_t get_portamento_glissando() { return dexed_.getPortamentoGlissando(); }
+    uint8_t get_portamento_time() { return dexed_.getPortamentoTime(); }
+
+    void set_master_tune(int8_t tune) { dexed_.setMasterTune(tune); }
+    int8_t get_master_tune() { return dexed_.getMasterTune(); }
+
+    void set_pitchbend_step(uint8_t step) { dexed_.setPitchbendStep(step); }
+    uint8_t get_pitchbend_step() { return dexed_.getPitchbendStep(); }
+
+    void set_pb_controller(uint8_t range, uint8_t step) { dexed_.setPBController(range, step); }
+    void set_mw_controller(uint8_t range, uint8_t assign, uint8_t mode) { dexed_.setMWController(range, assign, mode); }
+    void set_fc_controller(uint8_t range, uint8_t assign, uint8_t mode) { dexed_.setFCController(range, assign, mode); }
+    void set_bc_controller(uint8_t range, uint8_t assign, uint8_t mode) { dexed_.setBCController(range, assign, mode); }
+    void set_at_controller(uint8_t range, uint8_t assign, uint8_t mode) { dexed_.setATController(range, assign, mode); }
+    void refresh_controllers() { dexed_.ControllersRefresh(); }
+    void set_mod_wheel_range(uint8_t range) { dexed_.setModWheelRange(range); }
+    uint8_t get_mod_wheel_range() { return dexed_.getModWheelRange(); }
+    void set_mod_wheel_target(uint8_t target) { dexed_.setModWheelTarget(target); }
+    uint8_t get_mod_wheel_target() { return dexed_.getModWheelTarget(); }
+
     void set_mod_wheel(uint8_t value) { dexed_.setModWheel(value); }
     uint8_t get_mod_wheel() { return dexed_.getModWheel(); }
 
@@ -163,8 +188,13 @@ public:
     void set_compressor(bool enable) { dexed_.setCompressor(enable); }
     bool get_compressor() { return dexed_.getCompressor(); }
 
-    void set_normalizer(bool enable) { dexed_.setNormalizer(enable); }
-    bool get_normalizer() { return dexed_.getNormalizer(); }
+    void set_output_stage(bool enable) { dexed_.setOutputStage(enable); }
+    bool get_output_stage() { return dexed_.getOutputStage(); }
+    /// deprecated aliases of the set/get_output_stage pair (the old
+    /// "normalizer" name predates the discovery that this stage never
+    /// touches the level)
+    void set_normalizer(bool enable) { dexed_.setOutputStage(enable); }
+    bool get_normalizer() { return dexed_.getOutputStage(); }
 
     void set_pitchbend_range(uint8_t range) { dexed_.setPitchbendRange(range); }
     uint8_t get_pitchbend_range() { return dexed_.getPitchbendRange(); }
@@ -232,8 +262,42 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("get_sostenuto", &PyDexed::get_sostenuto)
         .def("panic", &PyDexed::panic, "Stop all notes immediately")
         .def("notes_off", &PyDexed::notes_off, "Turn off all notes")
-        .def("set_pitchbend", &PyDexed::set_pitchbend, py::arg("value"))
+        .def("set_pitchbend", &PyDexed::set_pitchbend, py::arg("value"),
+             "Pitch bend, signed around the center: -8192..+8191, 0 = center; "
+             "values beyond +/-8191 are clamped")
         .def("get_pitchbend", &PyDexed::get_pitchbend)
+        .def("set_portamento", &PyDexed::set_portamento, py::arg("mode"),
+             py::arg("glissando"), py::arg("time"),
+             "Portamento: mode 0/1 (off/on), glissando 0/1 (semitone "
+             "steps while gliding), time 0-99 (glide speed)")
+        .def("get_portamento_mode", &PyDexed::get_portamento_mode)
+        .def("get_portamento_glissando", &PyDexed::get_portamento_glissando)
+        .def("get_portamento_time", &PyDexed::get_portamento_time)
+        .def("set_master_tune", &PyDexed::set_master_tune, py::arg("tune"),
+             "Master tune -99..99; 50 shifts one semitone, 25 fifty cents")
+        .def("get_master_tune", &PyDexed::get_master_tune)
+        .def("set_pitchbend_step", &PyDexed::set_pitchbend_step, py::arg("step"),
+             "Pitch bend quantization in semitone steps (0 = continuous)")
+        .def("get_pitchbend_step", &PyDexed::get_pitchbend_step)
+        .def("set_pb_controller", &PyDexed::set_pb_controller, py::arg("range"),
+             py::arg("step"))
+        .def("set_mw_controller", &PyDexed::set_mw_controller, py::arg("range"),
+             py::arg("assign"), py::arg("mode"),
+             "Mod wheel: range 0-99, assign bitfield (1 pitch, 2 amp, "
+             "4 eg), mode 0 linear / 1 reverse / 2 direct")
+        .def("set_fc_controller", &PyDexed::set_fc_controller, py::arg("range"),
+             py::arg("assign"), py::arg("mode"))
+        .def("set_bc_controller", &PyDexed::set_bc_controller, py::arg("range"),
+             py::arg("assign"), py::arg("mode"))
+        .def("set_at_controller", &PyDexed::set_at_controller, py::arg("range"),
+             py::arg("assign"), py::arg("mode"))
+        .def("refresh_controllers", &PyDexed::refresh_controllers,
+             "Recompute the controller modulation (the value setters like "
+             "set_mod_wheel do not refresh internally)")
+        .def("set_mod_wheel_range", &PyDexed::set_mod_wheel_range, py::arg("range"))
+        .def("get_mod_wheel_range", &PyDexed::get_mod_wheel_range)
+        .def("set_mod_wheel_target", &PyDexed::set_mod_wheel_target, py::arg("target"))
+        .def("get_mod_wheel_target", &PyDexed::get_mod_wheel_target)
         .def("set_mod_wheel", &PyDexed::set_mod_wheel, py::arg("value"))
         .def("get_mod_wheel", &PyDexed::get_mod_wheel)
         .def("set_aftertouch", &PyDexed::set_aftertouch, py::arg("value"))
@@ -273,13 +337,17 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("get_engine_type", &PyDexed::get_engine_type)
         .def("set_compressor", &PyDexed::set_compressor, py::arg("enable"))
         .def("get_compressor", &PyDexed::get_compressor)
-        .def("set_normalizer", &PyDexed::set_normalizer, py::arg("enable"),
+        .def("set_output_stage", &PyDexed::set_output_stage, py::arg("enable"),
              "Enable the DX7 voice output stage: every voice is "
              "quantized through the original's floating point DAC "
              "format (12 bit mantissa + scale exponent, per voice "
              "before the mix) - level preserving, adds the authentic "
              "quantization character")
-        .def("get_normalizer", &PyDexed::get_normalizer)
+        .def("get_output_stage", &PyDexed::get_output_stage)
+        .def("set_normalizer", &PyDexed::set_normalizer, py::arg("enable"),
+             "deprecated alias of set_output_stage")
+        .def("get_normalizer", &PyDexed::get_normalizer,
+             "deprecated alias of get_output_stage")
         .def("set_pitchbend_range", &PyDexed::set_pitchbend_range, py::arg("range"))
         .def("get_pitchbend_range", &PyDexed::get_pitchbend_range)
         .def("set_op_mode", &PyDexed::set_op_mode, py::arg("op"), py::arg("mode"))

@@ -83,8 +83,8 @@ class PluginFx {
     void init(FRAC_NUM sampleRate);
     // integer API: samples scaled by 2^15 (int16 range) in 32 bit
     // containers - the buffer domain of Dexed::getSamples(). All DSP
-    // runs in the same Q24 core as the float API.
-    void process_i15(int32_t *work, uint16_t sampleSize);
+    // runs in the Q24 core.
+    void process(int32_t *work, uint16_t sampleSize);
     float getGain(void);
     void resetState();
 

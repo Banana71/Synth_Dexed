@@ -224,7 +224,12 @@ void Dx7Note::compute(int32_t *buf, int32_t lfo_val, int32_t lfo_delay, const Co
   int32_t pb = (pitchbend - 0x2000);
   if (pb != 0) {
     if (ctrls->values_[kControllerPitchStep] == 0) {
-      pb = ((float) (pb << 11)) * ((float) ctrls->values_[kControllerPitchRange]) / 12.0;
+      // pb is +/-8191, range 0..12 semitones (constrained in
+      // setPBController): scale to pitch units, (1 << 24) == one
+      // octave. Pure integer - the intermediate product fits int32
+      // (2^24 * 12 << 2^31) and matches the old float math exactly
+      // except for its 24 bit mantissa rounding.
+      pb = ((pb << 11) * ctrls->values_[kControllerPitchRange]) / 12;
     } else {
       int stp = 12 / ctrls->values_[kControllerPitchStep];
       pb = pb * stp / 8191;
@@ -275,10 +280,14 @@ void Dx7Note::compute(int32_t *buf, int32_t lfo_val, int32_t lfo_delay, const Co
       if (ampmodsens_[op] != 0) {
         uint32_t sensamp = (uint32_t)(((uint64_t) amd_mod) * ((uint64_t) ampmodsens_[op]) >> 24);
 
-        // TODO: mehhh.. this needs some real tuning.
-        //uint32_t pt = exp(((float)sensamp) / 262144 * 0.07 + 12.2);
-        uint32_t pt = EXP_FUNC(((float)sensamp) / 262144 * 0.07 + 12.2);
-        uint32_t ldiff = (uint32_t)(((uint64_t)level) * (((uint64_t)pt << 4)) >> 28);
+        // pt = exp(sensamp / 262144 * 0.07 + 12.2), applied as
+        // level * pt / 2^24. Pure integer: pt/2^24 = 2^E with
+        // E = sensamp * (0.07*log2(e)/262144) + (12.2*log2(e) - 24)
+        //   = sensamp * 1655/256/2^24 - 107359427/2^24
+        // evaluated with the Exp2 table (Q24 in, Q24 out).
+        int32_t E_q24 = (int32_t)((((int64_t)sensamp) * 1655) >> 8) - 107359427;
+        uint32_t pt_q24 = (uint32_t)Exp2::lookup(E_q24);
+        uint32_t ldiff = (uint32_t)(((uint64_t)level) * ((uint64_t)pt_q24) >> 24);
         level -= ldiff;
       }
       params_[op].level_in = level;

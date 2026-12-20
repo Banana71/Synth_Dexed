@@ -44,7 +44,7 @@
 #include "lfo.h"
 #include "PluginFx.h"
 #include "compressor.h"
-#include "normalizer.h"
+#include "output_stage.h"
 #include "EngineMsfa.h"
 #include "EngineMkI.h"
 #include "EngineOpl.h"
@@ -199,8 +199,12 @@ class Dexed
     void setEngineType(uint8_t engine);
     uint8_t getEngineType(void);
     FmCore* getEngineAddress(void);
-    void setNormalizer(bool on);
-    bool getNormalizer(void);
+    void setOutputStage(bool on);
+    bool getOutputStage(void);
+    /// deprecated alias: the old "normalizer" name predates the
+    /// discovery that this stage never touches the level
+    inline void setNormalizer(bool on) { setOutputStage(on); }
+    inline bool getNormalizer(void) { return getOutputStage(); }
 #ifndef TEENSYDUINO
     void setCompressor(bool comp);
     bool getCompressor(void);
@@ -391,8 +395,8 @@ class Dexed
     EngineOpl* engineOpl;
     void getSamples(int16_t* buffer, uint16_t n_samples);
     bool use_compressor;
-    bool use_normalizer;
-    Normalizer normalizer;
+    bool use_output_stage;
+    OutputStage output_stage;
     uint8_t velocity_offset;
     uint8_t velocity_max;
     float velocity_diff;

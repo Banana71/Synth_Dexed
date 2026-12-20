@@ -102,7 +102,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   engineMkI = new EngineMkI;
   engineOpl = new EngineOpl;
   setEngineType(MKI);
-  use_normalizer = false;
+  use_output_stage = false;
 #ifndef TEENSYDUINO
   compressor = new Compressor(samplerate);
 #endif
@@ -156,16 +156,16 @@ uint8_t Dexed::getEngineType(void)
   return (engineType);
 }
 
-void Dexed::setNormalizer(bool on)
+void Dexed::setOutputStage(bool on)
 {
-  if (on && !use_normalizer)
-    normalizer.reset();
-  use_normalizer = on;
+  if (on && !use_output_stage)
+    output_stage.reset();
+  use_output_stage = on;
 }
 
-bool Dexed::getNormalizer(void)
+bool Dexed::getOutputStage(void)
 {
-  return (use_normalizer);
+  return (use_output_stage);
 }
 
 FmCore* Dexed::getEngineAddress(void)
@@ -235,16 +235,20 @@ void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
         {
           if (j < block)
           {
-            // the full 24 bit engine range on the 2^19 pcm scale: no
-            // fixed polyphony headroom here, the output stage handles
-            // the scaling. With the normalizer engaged every voice is
-            // quantized through the DX7 voice DAC (12 bit mantissa +
-            // scale exponent, level preserving) before the sum, like
-            // the time multiplexed voices of the original hardware
-            // (see normalizer.h)
-            int32_t v = audiobuf.get()[j] >> 9;
-            if (use_normalizer)
-              v = normalizer.process(v);
+            // DX7 voice frame scaling: a full envelope voice sits at
+            // ~1/16 of the 2^19 pcm window, exactly like the original
+            // places its voice envelope at ~1/8..1/16 of the 15 bit
+            // voice frame. The window is the mixing domain (on the
+            // DX7: the analog low pass the 16 time multiplexed voices
+            // sum in) and carries the polyphony headroom - a full 16
+            // voice wall fits without clipping. Relative precision
+            // per voice is preserved: with the output stage engaged
+            // every voice is quantized through the DX7 voice DAC
+            // (12 bit mantissa + scale exponent, level preserving)
+            // before the sum (see output_stage.h)
+            int32_t v = audiobuf.get()[j] >> 11;
+            if (use_output_stage)
+              v = output_stage.process(v);
             pcm[j] += v;
           }
           audiobuf.get()[j] = 0;
@@ -253,18 +257,18 @@ void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
     }
 
     // FX and compressor run on the integer buffer (Q24 internally,
-    // see PluginFx::process_i15 / Compressor::doCompression)
-    fx.process_i15(pcm, block);
+    // see PluginFx::process / Compressor::doCompression)
+    fx.process(pcm, block);
 #ifndef TEENSYDUINO
     if (use_compressor == true)
       compressor->doCompression(pcm, block);
 #endif
 
-    // the pcm domain carries the full 24 bit engine range on a 2^19
-    // scale: round down to int16 with the fixed >> 4 polyphony
-    // headroom. The optional DX7 voice DAC quantization (see
-    // normalizer.h) happened per voice before the sum and does not
-    // change the level.
+    // the 2^19 pcm window is the DX7 voice frame mixing domain: it
+    // carries the polyphony headroom (a full 16 voice wall fits) and
+    // is rounded down to int16 - the "DAC" - with the fixed >> 4. The
+    // optional DX7 voice DAC quantization (see output_stage.h)
+    // happened per voice before the sum and does not change the level.
     for (uint8_t j = 0; j < block; ++j)
     {
       int32_t s = (pcm[j] + 8) >> 4;

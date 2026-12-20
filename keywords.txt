@@ -40,8 +40,11 @@ getVelocityScale	KEYWORD2
 setVelocityScale	KEYWORD2
 setEngineType	KEYWORD2
 getEngineType	KEYWORD2
+setOutputStage	KEYWORD2
+getOutputStage	KEYWORD2
 setNormalizer	KEYWORD2
 getNormalizer	KEYWORD2
+
 checkSystemExclusive	KEYWORD2
 
 # Sound methods	KEYWORD2

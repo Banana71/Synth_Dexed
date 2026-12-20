@@ -212,7 +212,7 @@ void PluginFx::process_q24(q24_t *work, uint16_t sampleSize) {
 
 // integer API: samples scaled by 2^15 (int16 range) in 32 bit
 // containers, exactly the buffer domain of Dexed::getSamples()
-void PluginFx::process_i15(int32_t *work, uint16_t sampleSize) {
+void PluginFx::process(int32_t *work, uint16_t sampleSize) {
   q24_t buf[_N_];
   for (uint16_t i = 0; i < sampleSize;) {
     uint16_t c = sampleSize - i;
