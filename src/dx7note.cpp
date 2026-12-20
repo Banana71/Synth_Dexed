@@ -152,6 +152,8 @@ Dx7Note::Dx7Note() {
   for (int op = 0; op < 6; op++) {
     params_[op].phase = 0;
     params_[op].gain_out = 0;
+    params_[op].waveform = 0;
+    params_[op].custom = nullptr;
   }
 }
 
@@ -259,6 +261,11 @@ void Dx7Note::compute(int32_t *buf, int32_t lfo_val, int32_t lfo_delay, const Co
 
   // ==== OP RENDER ====
   for (int op = 0; op < 6; op++) {
+    // TX81Z operator waveform (global setting, not part of the
+    // 156 byte DX7 patch)
+    params_[op].waveform = ctrls->op_waveform[op];
+    params_[op].custom = ctrls->op_custom[op];
+
     // if ( ctrls->opSwitch[op] == '0' )  {
     if (!(ctrls->opSwitch & (1 << op)))  {
       env_[op].getsample(); // advance the envelop even if it is not playing

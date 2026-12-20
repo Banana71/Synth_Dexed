@@ -17,11 +17,16 @@
 #ifndef __FM_OP_KERNEL_H
 #define __FM_OP_KERNEL_H
 
+#include <stdint.h>
+#include "waveforms.h"
+
 struct FmOpParams {
   int32_t level_in;      // value to be computed (from level to gain[0])
   int32_t gain_out;      // computed value (gain[1] to gain[0])
   int32_t freq;
   int32_t phase;
+  uint8_t waveform;      // TX81Z operator waveform 0..7, 8 = custom
+  const int32_t *custom; // custom waveform table (256 Q30 points) or nullptr
 };
 
 class FmOpKernel {
@@ -33,15 +38,27 @@ class FmOpKernel {
     static void compute(int32_t *output, const int32_t *input,
                         int32_t phase0, int32_t freq,
                         int32_t gain1, int32_t gain2, bool add);
+    // TX81Z waveform variants (waveform 0..7, 8 = custom table)
+    static void compute(int32_t *output, const int32_t *input,
+                        int32_t phase0, int32_t freq,
+                        int32_t gain1, int32_t gain2, bool add,
+                        uint8_t waveform, const int32_t *custom);
 
     // This is a sine generator, no feedback.
     static void compute_pure(int32_t *output, int32_t phase0, int32_t freq,
                              int32_t gain1, int32_t gain2, bool add);
+    static void compute_pure(int32_t *output, int32_t phase0, int32_t freq,
+                             int32_t gain1, int32_t gain2, bool add,
+                             uint8_t waveform, const int32_t *custom);
 
     // One op with feedback, no add.
     static void compute_fb(int32_t *output, int32_t phase0, int32_t freq,
                            int32_t gain1, int32_t gain2,
                            int32_t *fb_buf, int32_t fb_gain, bool add);
+    static void compute_fb(int32_t *output, int32_t phase0, int32_t freq,
+                           int32_t gain1, int32_t gain2,
+                           int32_t *fb_buf, int32_t fb_gain, bool add,
+                           uint8_t waveform, const int32_t *custom);
 };
 
 #endif

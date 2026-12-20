@@ -24,6 +24,8 @@
  */
 
 #include "EngineOpl.h"
+#include "exp2.h"
+#include <algorithm>
 
 const int32_t __attribute__ ((aligned(16))) zeros[_N_] = {0};
 
@@ -93,74 +95,125 @@ inline uint16_t sinLog(uint16_t phi) {
  * @param[in] env Envelope value (0..511)
  * @warning @a env will not be checked for correct values.
  */
+// waveform helpers for the OPL log domain pipeline (env units are
+// 32 per octave, sinLog carries the sign bit); the second-half mask
+// uses bit 23 of the phase (one period = 2^24 phase units)
+static inline bool oplWaveAdjust(uint8_t wf, int32_t phase, uint16_t &logval, bool &neg) {
+  if (waveformSecondHalfZero(wf) && (phase & WAVEFORM_HALF_PHASE))
+    return false; // silent
+  if (waveformSquared(wf))
+    logval = (uint16_t)std::min((int)logval * 2, 0x7ffe);
+  if (waveformRectified(wf))
+    neg = false;
+  return true;
+}
+
+inline int16_t oplSinW(uint8_t wf, const int32_t *custom, int32_t phase, uint16_t env) {
+  if (custom != nullptr) {
+    // custom waveform: linear interpolated Q30 table (256 points,
+    // one full period = 2^24 phase units); the OPL env units are 32
+    // per octave (the log path shifts env << 3 and halves per 256)
+    uint32_t p = (uint32_t)phase;
+    int32_t idx = (p >> 16) & 255;
+    int32_t frac = p & 0xffff;
+    int32_t y = custom[idx] + (int32_t)(((int64_t)(custom[(idx + 1) & 255] - custom[idx]) * frac) >> 16);
+    int32_t env_lin = Exp2::lookup(-((int32_t)env << 19)); // env: 32/octave
+    // custom table is Q30, the OPL sine result is ~2^12 (0x400 + exp)<<1
+    return (int16_t)(((int64_t)y * env_lin) >> 42);
+  }
+
+  // the even shapes 4..7 evaluate the base shape at twice the phase;
+  // the second-half mask below keeps the original phase. The OPL log
+  // table sees the phase prescaled by 14 (one period = 2^24).
+  int32_t lookup_phase = waveformPhaseDoubled(wf) ? phase << 1 : phase;
+  uint16_t logval = sinLog((uint16_t)((uint32_t)lookup_phase >> 14));
+  bool neg = (logval & SignBit) != 0;
+  logval &= ~SignBit;
+  if (!oplWaveAdjust(wf, phase, logval, neg))
+    return 0;
+
+  uint16_t expVal = logval + (env << 3);
+  uint32_t result = 0x0400 + sinExpTable[( expVal & 0xff ) ^ 0xFF];
+  result <<= 1;
+  result >>= ( expVal >> 8 ); // exp
+
+  if( neg ) {
+    return -result - 1;
+  } else {
+    return result;
+  }
+}
+
 inline int16_t oplSin( uint16_t phase, uint16_t env ) {
-    uint16_t expVal = sinLog(phase) + (env << 3);
-    const bool isSigned = expVal & SignBit;
-
-    expVal &= ~SignBit;
-    // expVal: 0..2137+511*8 = 0..6225
-    // result: 0..1018+1024
-    uint32_t result = 0x0400 + sinExpTable[( expVal & 0xff ) ^ 0xFF];
-    result <<= 1;
-    result >>= ( expVal >> 8 ); // exp
-
-    if( isSigned ) {
-        // -1 for one's complement
-        return -result - 1;
-    } else {
-        return result;
-    }    
+  return oplSinW(0, nullptr, (int32_t)(phase << 18), env);
 }
 
 void EngineOpl::compute(int32_t *output, const int32_t *input, int32_t phase0, int32_t freq, int32_t gain1, int32_t gain2, bool add) {
-    int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
-    int32_t gain = gain1;
-    int32_t phase = phase0;
-    const int32_t *adder = add ? output : zeros;
+  compute(output, input, phase0, freq, gain1, gain2, add, 0, nullptr);
+}
 
-    for (uint8_t i = 0; i < _N_; i++) {
-        gain += dgain;
-        int32_t y = oplSin((phase+input[i]) >> 14, gain);
-        output[i] = (y << 14) + adder[i];
-        phase += freq;
-    }
+void EngineOpl::compute(int32_t *output, const int32_t *input, int32_t phase0, int32_t freq, int32_t gain1, int32_t gain2, bool add,
+                        uint8_t waveform, const int32_t *custom) {
+  int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
+  int32_t gain = gain1;
+  int32_t phase = phase0;
+  const int32_t *adder = add ? output : zeros;
+
+  for (uint8_t i = 0; i < _N_; i++) {
+    gain += dgain;
+    int32_t y = oplSinW(waveform, custom, phase + input[i], gain);
+    output[i] = (y << 14) + adder[i];
+    phase += freq;
+  }
 }
 
 void EngineOpl::compute_pure(int32_t *output, int32_t phase0, int32_t freq, int32_t gain1, int32_t gain2, bool add) {
-    int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
-    int32_t gain = gain1;
-    int32_t phase = phase0;
-    const int32_t *adder = add ? output : zeros;
+  compute_pure(output, phase0, freq, gain1, gain2, add, 0, nullptr);
+}
 
-    for (uint8_t i = 0; i < _N_; i++) {
-        gain += dgain;
-        int32_t y = oplSin(phase >> 14, gain);
-        output[i] = (y << 14) + adder[i];
-        phase += freq;
-    }
+void EngineOpl::compute_pure(int32_t *output, int32_t phase0, int32_t freq, int32_t gain1, int32_t gain2, bool add,
+                             uint8_t waveform, const int32_t *custom) {
+  int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
+  int32_t gain = gain1;
+  int32_t phase = phase0;
+  const int32_t *adder = add ? output : zeros;
+
+  for (uint8_t i = 0; i < _N_; i++) {
+    gain += dgain;
+    int32_t y = oplSinW(waveform, custom, phase, gain);
+    output[i] = (y << 14) + adder[i];
+    phase += freq;
+  }
 }
 
 void EngineOpl::compute_fb(int32_t *output, int32_t phase0, int32_t freq,
                                     int32_t gain1, int32_t gain2,
                               int32_t *fb_buf, int32_t fb_shift, bool add) {
-    int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
-    int32_t gain = gain1;
-    int32_t phase = phase0;
-    const int32_t *adder = add ? output : zeros;
-    int32_t y0 = fb_buf[0];
-    int32_t y = fb_buf[1];
-    
-    for (uint8_t i = 0; i < _N_; i++) {
-        gain += dgain;
-        int32_t scaled_fb = (y0 + y) >> (fb_shift + 1);
-        y0 = y;
-        y = oplSin((phase+scaled_fb) >> 14, gain) << 14;
-        output[i] = y + adder[i];
-        phase += freq;
-    }
-    
-    fb_buf[0] = y0;
-    fb_buf[1] = y;
+  compute_fb(output, phase0, freq, gain1, gain2, fb_buf, fb_shift, add, 0, nullptr);
+}
+
+void EngineOpl::compute_fb(int32_t *output, int32_t phase0, int32_t freq,
+                                    int32_t gain1, int32_t gain2,
+                              int32_t *fb_buf, int32_t fb_shift, bool add,
+                              uint8_t waveform, const int32_t *custom) {
+  int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
+  int32_t gain = gain1;
+  int32_t phase = phase0;
+  const int32_t *adder = add ? output : zeros;
+  int32_t y0 = fb_buf[0];
+  int32_t y = fb_buf[1];
+
+  for (uint8_t i = 0; i < _N_; i++) {
+    gain += dgain;
+    int32_t scaled_fb = (y0 + y) >> (fb_shift + 1);
+    y0 = y;
+    y = oplSinW(waveform, custom, phase + scaled_fb, gain) << 14;
+    output[i] = y + adder[i];
+    phase += freq;
+  }
+  
+  fb_buf[0] = y0;
+  fb_buf[1] = y;
 }
 
 
@@ -189,16 +242,19 @@ void EngineOpl::render(int32_t *output, FmOpParams *params, int32_t algorithm, i
                     // cout << op << " fb " << inbus << outbus << add << endl;
                     compute_fb(outptr, param.phase, param.freq,
                                            gain1, gain2,
-                                           fb_buf, feedback_shift, add);
+                                           fb_buf, feedback_shift, add,
+                                           param.waveform, param.custom);
                 } else {
                     // cout << op << " pure " << inbus << outbus << add << endl;
                     compute_pure(outptr, param.phase, param.freq,
-                                             gain1, gain2, add);
+                                             gain1, gain2, add,
+                                             param.waveform, param.custom);
                 }
             } else {
                 // cout << op << " normal " << inbus << outbus << " " << param.freq << add << endl;
                 compute(outptr, buf_[inbus - 1].get(),
-                                    param.phase, param.freq, gain1, gain2, add);
+                                    param.phase, param.freq, gain1, gain2, add,
+                                    param.waveform, param.custom);
             }
             has_contents[outbus] = true;
         } else if (!add) {

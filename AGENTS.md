@@ -99,6 +99,28 @@ Each operator has:
 - Keyboard scaling (break point, left/right depth/curve, rate scale)
 - Output level, detune, frequency coarse/fine
 - Mode (normal/fM), amp mod sensitivity, velocity sensitivity
+- TX81Z waveform (see below)
+
+### Operator waveforms (TX81Z)
+`src/waveforms.h` implements the 8 YM2414/OPZ operator waveforms (per ymfm):
+`0` sine · `1` sin² (sign preserved) · `2` half sine (2nd half 0) · `3` sin² half ·
+`4–7` even variants (base shape at double phase, original phase gates the 2nd half).
+`8` = custom table. API: `setWaveform(op, wf 0..7)` / `getWaveform(op)`,
+`setCustomWave(op, const int32_t* 256 Q30 samples)` (sets wf 8) / `clearCustomWave(op)`.
+Not part of the 156-byte patch — a global per-instance setting that survives voice loads.
+Key facts:
+- One operator period = 2^24 phase units in **all three engines** (the sine lookups
+  index within the lower 24 bits). The second-half mask is bit 23, and the doubled
+  shapes 4–7 evaluate the sine at `phase << 1` while the mask keeps the original
+  (modulated) phase. Phases/freqs are never stored doubled; the doubling happens at
+  lookup time (`fm_op_kernel.cpp`, `mkiSinW()`, `oplSinW()`).
+- MKI/OPL square the sin in the log domain (attenuation ×2); the msfa path squares
+  linearly in the sine table scale (Q24, `waveformSquareQ24`).
+- Custom tables: 256 points, one period, Q30, linear interpolation
+  (`idx = (p >> 16) & 255`); the envelope is applied linearly through `Exp2::lookup`
+  (MKI env 1024/octave, OPL env 32/octave) so the custom wave tracks the operator EG.
+- Python: `set_waveform(op, wf)` / `get_waveform(op)` / `set_custom_wave(op, 256
+  samples −1..1)` / `clear_custom_wave(op)`; demo section `waveforms`.
 
 ### Global voice settings
 - Algorithm (0–31), Feedback (0–7), Oscillator Sync

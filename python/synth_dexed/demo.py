@@ -20,9 +20,11 @@ PIANO" patch, that demonstrates the Python bindings:
                      glissando (semitone quantized glide)
   9. controllers   - pitch bend, sustain pedal, transpose, mod wheel
                      (amp tremolo + pitch vibrato) and aftertouch
- 10. mono          - mono mode: legato state transfer vs polyphonic
+ 10. waveforms     - the eight TX81Z operator waveforms plus a user
+                     uploaded square table, one held tone each
+ 11. mono          - mono mode: legato state transfer vs polyphonic
                      attacks, keyup fallback, mono + portamento
- 11. unison        - unison stack: 1 / 2 / 4 / 8 detuned voices per
+ 12. unison        - unison stack: 1 / 2 / 4 / 8 detuned voices per
                      note, defaults and a wide custom spread
 
 The result is written as a 16 bit mono WAV file and can optionally be
@@ -73,7 +75,7 @@ PHASE_GAP = 1.0        # seconds of silence between A/B phases
 
 ENGINES = (("MSFA", 0), ("MKI", 1), ("OPL", 2))
 SECTION_ORDER = ("init", "piano", "engines", "filter", "compressor", "output_stage",
-                 "velocity", "portamento", "controllers", "mono", "unisono")
+                 "velocity", "portamento", "controllers", "waveforms", "mono", "unisono")
 
 # DX7 "FM PIANO" voice, 156 bytes. The last byte is the operator
 # enable mask; loadVoiceParameters() only consumes the first 155
@@ -372,6 +374,63 @@ def sec_unison(dexed):
         render_program(dexed, events, sec(t + 1.0))
 
 
+def sec_waveforms(dexed: Dexed):
+    """TX81Z operator waveforms, one held tone per shape.
+
+    Every pass plays the same sustained note; between passes the
+    operator waveform of the whole voice switches through the eight
+    TX81Z shapes (sine, sin^2, half sine, ... and the four "even"
+    variants at double phase) and finally a user uploaded square
+    table. The timbre change per shape is directly comparable
+    because pitch, level and envelope stay identical.
+    """
+    dexed.set_compressor(False)
+    dexed.set_output_stage(False)
+    dexed.set_portamento(0, 0, 0)
+    dexed.set_unison(1)
+    dexed.load_voice(FM_PIANO)
+    dexed.render(CHUNK)  # consume the pending voice refresh
+
+    names = ("sine", "sin^2", "half sine", "sin^2 half",
+             "even sine", "even sin^2", "even half sine", "even sin^2 half")
+
+    # user waveform: one square period as a 256 point Q30 table
+    n = 256
+    square = [1.0 if i < n // 2 else -1.0 for i in range(n)]
+
+    events = []
+    t = 0.3
+    dur = 1.3
+
+    # reference: plain sine (waveform 0 everywhere)
+    events.append((sec(t - 0.4),
+                   lambda: [dexed.set_waveform(op, 0) for op in range(6)]))
+    on = notes(dexed, events)
+    on(t, 60, dur, vel=80)
+    on(t + 0.5, 64, dur - 0.5, vel=80)
+    t += dur + PHASE_GAP
+
+    for wf, name in enumerate(names[1:], start=1):
+        events.append((sec(t - 0.4),
+                       lambda w=wf: [dexed.set_waveform(op, w) for op in range(6)]))
+        on(t, 60, dur, vel=80)
+        on(t + 0.5, 64, dur - 0.5, vel=80)
+        t += dur + PHASE_GAP
+
+    # custom table (square) on all operators
+    events.append((sec(t - 0.4),
+                   lambda: [dexed.set_custom_wave(op, square) for op in range(6)]))
+    on(t, 60, dur, vel=80)
+    on(t + 0.5, 64, dur - 0.5, vel=80)
+    t += dur + PHASE_GAP
+
+    # back to plain sines for the sections that follow
+    events.append((sec(t - 0.4),
+                   lambda: [dexed.set_waveform(op, 0) for op in range(6)]))
+    return ("TX81Z waveforms: sine / sin^2 / half / even / custom square",
+            render_program(dexed, events, sec(t + 1.0)))
+
+
 def sec_mono(dexed):
     """Mono mode: one voice, legato state transfer, note priority.
 
@@ -598,6 +657,8 @@ def build_program(dexed: Dexed, engine: str | None, only: str | None) -> list:
         sections.append(sec_portamento(dexed))
     if want("controllers"):
         sections.append(sec_controllers(dexed))
+    if want("waveforms"):
+        sections.append(sec_waveforms(dexed))
     if want("mono"):
         sections.append(sec_mono(dexed))
     if want("unisono"):

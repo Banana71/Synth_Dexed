@@ -2,6 +2,8 @@
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 #include <vector>
+#include <cmath>
+#include <stdexcept>
 
 // Prevent TEENSYDUINO from being defined
 #define TEENSYDUINO_UNDEF_HACK 1
@@ -145,6 +147,24 @@ public:
     uint8_t get_unison() { return dexed_.getUnison(); }
     int get_unison_detune(uint8_t voice) { return dexed_.getUnisonDetune(voice); }
     void set_unison_detune(uint8_t voice, int8_t cents) { dexed_.setUnisonDetune(voice, cents); }
+
+    void set_waveform(uint8_t op, uint8_t waveform) { dexed_.setWaveform(op, waveform); }
+    uint8_t get_waveform(uint8_t op) { return dexed_.getWaveform(op); }
+    void set_custom_wave(uint8_t op, py::object samples)
+    {
+      auto list = samples.cast<py::sequence>();
+      if (list.size() != 256)
+        throw std::domain_error("custom waveform needs exactly 256 samples (-1.0..1.0)");
+      int32_t buf[256];
+      for (size_t i = 0; i < 256; i++) {
+        double v = list[i].cast<double>();
+        if (v < -1.0) v = -1.0;
+        if (v > 1.0) v = 1.0;
+        buf[i] = (int32_t)llround(v * 1073741824.0); // Q30
+      }
+      dexed_.setCustomWave(op, buf);
+    }
+    void clear_custom_wave(uint8_t op) { dexed_.clearCustomWave(op); }
     void set_mod_wheel_range(uint8_t range) { dexed_.setModWheelRange(range); }
     uint8_t get_mod_wheel_range() { return dexed_.getModWheelRange(); }
     void set_mod_wheel_target(uint8_t target) { dexed_.setModWheelTarget(target); }
@@ -398,6 +418,16 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("get_op_frequency_fine", &PyDexed::get_op_frequency_fine, py::arg("op"))
         .def("set_op_detune", &PyDexed::set_op_detune, py::arg("op"), py::arg("detune"))
         .def("get_op_detune", &PyDexed::get_op_detune, py::arg("op"))
+        .def("set_waveform", &PyDexed::set_waveform, py::arg("op"), py::arg("waveform"),
+             "TX81Z operator waveform 0-7 (8 = custom, needs set_custom_wave first); "
+             "shapes: 0 sine, 1 sin^2, 2 half sine, 3 sin^2 half, 4-7 even variants. "
+             "Global setting, survives voice loads")
+        .def("get_waveform", &PyDexed::get_waveform, py::arg("op"))
+        .def("set_custom_wave", &PyDexed::set_custom_wave, py::arg("op"), py::arg("samples"),
+             "Upload a user waveform for one operator: exactly 256 samples of one "
+             "period in -1.0..1.0 (list or numpy array); selects waveform 8")
+        .def("clear_custom_wave", &PyDexed::clear_custom_wave, py::arg("op"),
+             "Remove the custom waveform of one operator (back to sine)")
         .def("set_voice_data_element", &PyDexed::set_voice_data_element, py::arg("address"), py::arg("value"))
         .def("get_voice_data_element", &PyDexed::get_voice_data_element, py::arg("address"))
         .def("refresh_voice", &PyDexed::refresh_voice)

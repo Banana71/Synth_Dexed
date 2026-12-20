@@ -62,6 +62,10 @@ See `python/synth_dexed/demo.py` for a tour of the API.
     void deactivate(void);
     void setMonoMode(bool mode);
     bool getMonoMode(void);
+    void setUnison(uint8_t voices, int8_t* detunes = nullptr);
+    uint8_t getUnison(void);
+    int8_t getUnisonDetune(uint8_t voice);
+    void setUnisonDetune(uint8_t voice, int8_t cents);
     void setRefreshMode(bool mode);
     bool getRefreshMode(void);
     void setMaxNotes(uint8_t n);
@@ -197,6 +201,12 @@ See `python/synth_dexed/demo.py` for a tour of the API.
     uint8_t getFeedback(void);
     void setOscillatorSync(bool sync);
     bool getOscillatorSync(void);
+
+    // TX81Z operator waveforms (global setting, survives voice loads)
+    void setWaveform(uint8_t op, uint8_t waveform);  // 0..7, 8 = custom
+    uint8_t getWaveform(uint8_t op);
+    void setCustomWave(uint8_t op, const int32_t* samples);  // 256 Q30
+    void clearCustomWave(uint8_t op);
     void setLFOSpeed(uint8_t speed);
     uint8_t getLFOSpeed(void);
     void setLFODelay(uint8_t delay);

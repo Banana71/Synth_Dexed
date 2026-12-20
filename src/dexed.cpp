@@ -63,6 +63,13 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   resetControllers();
   controllers.masterTune = 0;
   controllers.opSwitch = 0x3f; // enable all operators
+  for (uint8_t op = 0; op < 6; op++) {
+    op_waveform_[op] = 0;
+    op_custom_used_[op] = false;
+    memset(op_custom_wave_[op], 0, sizeof(op_custom_wave_[op]));
+    controllers.op_waveform[op] = 0;
+    controllers.op_custom[op] = nullptr;
+  }
   lastKeyDown = -1;
   lfo.reset(data + 137);
   sustain = false;
@@ -77,6 +84,12 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
     for (uint8_t i = 0; i < max_notes; i++)
     {
       voices[i].dx7_note = new Dx7Note; // sizeof(Dx7Note) = 692
+      // 0xff can never equal a transposed pitch: keyup() scans voices
+      // by midi_note alone, an uninitialized byte here would release
+      // the (uninitialized) envelope of a voice that never played
+      voices[i].midi_note = 0xff;
+      voices[i].velocity = 0;
+      voices[i].porta = 0;
       voices[i].keydown = false;
       voices[i].sustained = false;
       voices[i].sostenuted = false;
@@ -1865,6 +1878,51 @@ void Dexed::setOscillatorSync(bool sync)
 bool Dexed::getOscillatorSync(void)
 {
   return (data[DEXED_VOICE_OFFSET + DEXED_OSC_KEY_SYNC]);
+}
+
+// ==== TX81Z operator waveforms ====
+// Not part of the 156 byte DX7 patch: a global per-instance setting
+// that stays active across voice loads. Waveform 8 selects the
+// custom table uploaded with setCustomWave().
+
+void Dexed::setWaveform(uint8_t op, uint8_t waveform) {
+  if (op >= 6)
+    return;
+
+  uint8_t wf = waveform;
+  if (wf == WAVEFORM_CUSTOM && !op_custom_used_[op])
+    wf = 0;            // no custom table uploaded (yet)
+  else if (wf > WAVEFORM_CUSTOM)
+    wf = 0;
+
+  op_waveform_[op] = wf;
+  controllers.op_waveform[op] = wf;
+  controllers.op_custom[op] = (wf == WAVEFORM_CUSTOM) ? op_custom_wave_[op] : nullptr;
+}
+
+uint8_t Dexed::getWaveform(uint8_t op) {
+  return (op < 6) ? op_waveform_[op] : 0;
+}
+
+void Dexed::setCustomWave(uint8_t op, const int32_t *samples) {
+  if (op >= 6 || samples == nullptr)
+    return;
+
+  memcpy(op_custom_wave_[op], samples, sizeof(op_custom_wave_[op]));
+  op_custom_used_[op] = true;
+  op_waveform_[op] = WAVEFORM_CUSTOM;
+  controllers.op_waveform[op] = WAVEFORM_CUSTOM;
+  controllers.op_custom[op] = op_custom_wave_[op];
+}
+
+void Dexed::clearCustomWave(uint8_t op) {
+  if (op >= 6)
+    return;
+
+  memset(op_custom_wave_[op], 0, sizeof(op_custom_wave_[op]));
+  op_custom_used_[op] = false;
+  if (op_waveform_[op] == WAVEFORM_CUSTOM)
+    setWaveform(op, 0);
 }
 
 void Dexed::setLFOSpeed(uint8_t speed)

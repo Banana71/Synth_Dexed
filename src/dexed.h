@@ -340,6 +340,10 @@ class Dexed
     uint8_t getFeedback(void);
     void setOscillatorSync(bool sync);
     bool getOscillatorSync(void);
+    void setWaveform(uint8_t op, uint8_t waveform);
+    uint8_t getWaveform(uint8_t op);
+    void setCustomWave(uint8_t op, const int32_t *samples);
+    void clearCustomWave(uint8_t op);
     void setLFOSpeed(uint8_t speed);
     uint8_t getLFOSpeed(void);
     void setLFODelay(uint8_t delay);
@@ -391,6 +395,9 @@ class Dexed
     bool monoMode;
     uint8_t unison_voices;
     int8_t unison_detune[16];
+    uint8_t op_waveform_[6];      // TX81Z operator waveforms 0..7, 8 = custom
+    int32_t op_custom_wave_[6][256]; // custom tables, one period in Q30
+    bool op_custom_used_[6];
     bool noteRefreshMode;
     bool refreshVoice;
     uint8_t engineType;

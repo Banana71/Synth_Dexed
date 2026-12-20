@@ -34,6 +34,27 @@ class Env {
     void init(const int32_t rates[4], const int32_t levels[4], int32_t outlevel,
               int32_t rate_scaling);
 
+    // a fresh envelope is idle (ix_ 4 = outside the segments): keyup
+    // paths may reach envelopes of voices that never played, so every
+    // member must start in a defined state
+    Env() {
+      for (int i = 0; i < 4; i++) {
+        rates_[i] = 0;
+        levels_[i] = 0;
+      }
+      outlevel_ = 0;
+      rate_scaling_ = 0;
+      level_ = 0;
+      targetlevel_ = 0;
+      rising_ = false;
+      ix_ = 4;
+      inc_ = 0;
+#ifdef ACCURATE_ENVELOPE
+      staticcount_ = 0;
+#endif
+      down_ = true;
+    }
+
     void update(const int32_t rates[4], const int32_t levels[4], int32_t outlevel,
                 int32_t rate_scaling);
     // Result is in Q24/doubling log format. Also, result is subsampled

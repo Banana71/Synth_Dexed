@@ -18,6 +18,10 @@ activate	KEYWORD2
 deactivate	KEYWORD2
 getMonoMode	KEYWORD2
 setMonoMode	KEYWORD2
+setUnison	KEYWORD2
+getUnison	KEYWORD2
+getUnisonDetune	KEYWORD2
+setUnisonDetune	KEYWORD2
 setNoteRefreshMode	KEYWORD2
 setMaxNotes	KEYWORD2
 getMaxNotes	KEYWORD2
@@ -147,6 +151,10 @@ setFeedback	KEYWORD2
 getFeedback	KEYWORD2
 setOscillatorSync	KEYWORD2
 getOscillatorSync	KEYWORD2
+setWaveform	KEYWORD2
+getWaveform	KEYWORD2
+setCustomWave	KEYWORD2
+clearCustomWave	KEYWORD2
 setLFOSpeed	KEYWORD2
 getLFOSpeed	KEYWORD2
 setLFODelay	KEYWORD2

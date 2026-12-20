@@ -24,6 +24,7 @@
 #include <string.h>
 #include <math.h>
 #include "fm_core.h"
+#include "waveforms.h"
 
 // State of MIDI controllers
 const uint8_t kControllerPitch = 0;
@@ -124,6 +125,12 @@ class Controllers {
 
     uint8_t opSwitch;
 
+    // TX81Z operator waveforms 0..7, 8 = custom table; op_custom[op]
+    // points at a 256 entry Q30 table (one period) when the custom
+    // waveform is active, nullptr otherwise
+    uint8_t op_waveform[6];
+    const int32_t *op_custom[6];
+
     FmMod wheel;
     FmMod foot;
     FmMod breath;
@@ -135,6 +142,10 @@ class Controllers {
       amp_mod = 0;
       pitch_mod = 0;
       eg_mod = 0;
+      for (uint8_t op = 0; op < 6; op++) {
+        op_waveform[op] = 0;
+        op_custom[op] = nullptr;
+      }
     }
 
     void refresh() {

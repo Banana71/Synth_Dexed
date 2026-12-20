@@ -150,63 +150,155 @@ void neon_fm_kernel(const int32_t *in, const int32_t *busin, int32_t *out, int32
 }
 #endif
 
+// waveform helpers shared by the FM engines: applies the TX81Z
+// operator waveform to a sine table value (Q24, msfa Sin::lookup
+// scale) at the given ORIGINAL modulated phase. One period = 2^24
+// phase units, so the second half of the period is bit 23 - NOT bit
+// 31. The caller evaluates the doubled shapes 4..7 at twice the
+// phase; the mask here must still see the original phase.
+static inline int32_t applyOpWaveform(uint8_t wf, int32_t y, uint32_t phase) {
+  if (waveformSquared(wf))
+    y = waveformSquareQ24(y);
+  if (waveformRectified(wf))
+    y = (y < 0) ? -y : y;
+  if (waveformSecondHalfZero(wf) && (phase & WAVEFORM_HALF_PHASE))
+    y = 0;
+  return y;
+}
+
+// custom waveform: linear interpolated lookup into a 256 point Q30
+// table holding one full period (2^24 phase units)
+static inline int32_t lookupCustom(const int32_t *custom, uint32_t p) {
+  int32_t idx = (p >> 16) & 255;
+  int32_t frac = p & 0xffff;
+  return custom[idx] + (int32_t)(((int64_t)(custom[(idx + 1) & 255] - custom[idx]) * frac) >> 16);
+}
+
 void FmOpKernel::compute(int32_t *output, const int32_t *input,
                          int32_t phase0, int32_t freq,
                          int32_t gain1, int32_t gain2, bool add) {
+  compute(output, input, phase0, freq, gain1, gain2, add, 0, nullptr);
+}
+
+void FmOpKernel::compute(int32_t *output, const int32_t *input,
+                         int32_t phase0, int32_t freq,
+                         int32_t gain1, int32_t gain2, bool add,
+                         uint8_t waveform, const int32_t *custom) {
   int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
   int32_t gain = gain1;
 #ifdef __ARM_NEON
+  if (waveform == 0 && custom == nullptr) {
     neon_fm_kernel(input, add ? output : zeros, output, _N_,
                    phase0, freq, gain, dgain);
-#else
+    return;
+  }
+#endif
   int32_t phase = phase0;
+  bool doubled = waveformPhaseDoubled(waveform);
+  if (custom != nullptr) {
+    // custom waveform: linear interpolated Q30 table, one full
+    // period; scaled down to the Q24 sine scale of this engine
     if (add) {
       for (int i = 0; i < _N_; i++) {
         gain += dgain;
-        int32_t y = Sin::lookup(phase + input[i]);
-        int32_t y1 = ((int64_t)y * (int64_t)gain) >> 24;
+        uint32_t p = (uint32_t)phase + (uint32_t)input[i];
+        int32_t y = lookupCustom(custom, p);
+        int32_t y1 = (int32_t)(((int64_t)y * (int64_t)gain) >> 30);
         output[i] += y1;
         phase += freq;
       }
     } else {
       for (int i = 0; i < _N_; i++) {
         gain += dgain;
-        int32_t y = Sin::lookup(phase + input[i]);
-        int32_t y1 = ((int64_t)y * (int64_t)gain) >> 24;
+        uint32_t p = (uint32_t)phase + (uint32_t)input[i];
+        int32_t y = lookupCustom(custom, p);
+        int32_t y1 = (int32_t)(((int64_t)y * (int64_t)gain) >> 30);
         output[i] = y1;
         phase += freq;
       }
     }
-#endif
+    return;
   }
+  if (add) {
+    for (int i = 0; i < _N_; i++) {
+      gain += dgain;
+      uint32_t p = (uint32_t)phase + (uint32_t)input[i];
+      int32_t y = Sin::lookup(doubled ? (int32_t)(p << 1) : (int32_t)p);
+      if (waveform)
+        y = applyOpWaveform(waveform, y, p);
+      int32_t y1 = ((int64_t)y * (int64_t)gain) >> 24;
+      output[i] += y1;
+      phase += freq;
+    }
+  } else {
+    for (int i = 0; i < _N_; i++) {
+      gain += dgain;
+      uint32_t p = (uint32_t)phase + (uint32_t)input[i];
+      int32_t y = Sin::lookup(doubled ? (int32_t)(p << 1) : (int32_t)p);
+      if (waveform)
+        y = applyOpWaveform(waveform, y, p);
+      int32_t y1 = ((int64_t)y * (int64_t)gain) >> 24;
+      output[i] = y1;
+      phase += freq;
+    }
+  }
+}
 
 void FmOpKernel::compute_pure(int32_t *output, int32_t phase0, int32_t freq,
                               int32_t gain1, int32_t gain2, bool add) {
+  compute_pure(output, phase0, freq, gain1, gain2, add, 0, nullptr);
+}
+
+void FmOpKernel::compute_pure(int32_t *output, int32_t phase0, int32_t freq,
+                              int32_t gain1, int32_t gain2, bool add,
+                              uint8_t waveform, const int32_t *custom) {
   int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
   int32_t gain = gain1;
 #ifdef __ARM_NEON
+  if (waveform == 0 && custom == nullptr) {
     neon_fm_kernel(zeros, add ? output : zeros, output, _N_,
                    phase0, freq, gain, dgain);
-#else
-  int32_t phase = phase0;
-    if (add) {
-      for (int i = 0; i < _N_; i++) {
-        gain += dgain;
-        int32_t y = Sin::lookup(phase);
-        int32_t y1 = ((int64_t)y * (int64_t)gain) >> 24;
-        output[i] += y1;
-        phase += freq;
-      }
-    } else {
-      for (int i = 0; i < _N_; i++) {
-        gain += dgain;
-        int32_t y = Sin::lookup(phase);
-        int32_t y1 = ((int64_t)y * (int64_t)gain) >> 24;
-        output[i] = y1;
-        phase += freq;
-      }
-    }
+    return;
+  }
 #endif
+  int32_t phase = phase0;
+  bool doubled = waveformPhaseDoubled(waveform);
+  if (custom != nullptr) {
+    for (int i = 0; i < _N_; i++) {
+      gain += dgain;
+      int32_t y = lookupCustom(custom, (uint32_t)phase);
+      int32_t y1 = (int32_t)(((int64_t)y * (int64_t)gain) >> 30);
+      if (add)
+        output[i] += y1;
+      else
+        output[i] = y1;
+      phase += freq;
+    }
+    return;
+  }
+  if (add) {
+    for (int i = 0; i < _N_; i++) {
+      gain += dgain;
+      uint32_t p = (uint32_t)phase;
+      int32_t y = Sin::lookup(doubled ? (int32_t)(p << 1) : (int32_t)p);
+      if (waveform)
+        y = applyOpWaveform(waveform, y, p);
+      int32_t y1 = ((int64_t)y * (int64_t)gain) >> 24;
+      output[i] += y1;
+      phase += freq;
+    }
+  } else {
+    for (int i = 0; i < _N_; i++) {
+      gain += dgain;
+      uint32_t p = (uint32_t)phase;
+      int32_t y = Sin::lookup(doubled ? (int32_t)(p << 1) : (int32_t)p);
+      if (waveform)
+        y = applyOpWaveform(waveform, y, p);
+      int32_t y1 = ((int64_t)y * (int64_t)gain) >> 24;
+      output[i] = y1;
+      phase += freq;
+    }
+  }
 }
 
 #define noDOUBLE_ACCURACY
@@ -215,18 +307,35 @@ void FmOpKernel::compute_pure(int32_t *output, int32_t phase0, int32_t freq,
 void FmOpKernel::compute_fb(int32_t *output, int32_t phase0, int32_t freq,
                             int32_t gain1, int32_t gain2,
                             int32_t *fb_buf, int32_t fb_shift, bool add) {
+  compute_fb(output, phase0, freq, gain1, gain2, fb_buf, fb_shift, add, 0, nullptr);
+}
+
+void FmOpKernel::compute_fb(int32_t *output, int32_t phase0, int32_t freq,
+                            int32_t gain1, int32_t gain2,
+                            int32_t *fb_buf, int32_t fb_shift, bool add,
+                            uint8_t waveform, const int32_t *custom) {
   int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
   int32_t gain = gain1;
   int32_t phase = phase0;
   int32_t y0 = fb_buf[0];
   int32_t y = fb_buf[1];
+  bool doubled = waveformPhaseDoubled(waveform);
   if (add) {
     for (int i = 0; i < _N_; i++) {
       gain += dgain;
       int32_t scaled_fb = (y0 + y) >> (fb_shift + 1);
       y0 = y;
-      y = Sin::lookup(phase + scaled_fb);
-      y = ((int64_t)y * (int64_t)gain) >> 24;
+      uint32_t p = (uint32_t)phase + (uint32_t)scaled_fb;
+      int32_t s;
+      if (custom != nullptr) {
+        s = lookupCustom(custom, p);
+        y = (int32_t)(((int64_t)s * (int64_t)gain) >> 30);
+      } else {
+        s = Sin::lookup(doubled ? (int32_t)(p << 1) : (int32_t)p);
+        if (waveform)
+          s = applyOpWaveform(waveform, s, p);
+        y = ((int64_t)s * (int64_t)gain) >> 24;
+      }
       output[i] += y;
       phase += freq;
     }
@@ -235,8 +344,17 @@ void FmOpKernel::compute_fb(int32_t *output, int32_t phase0, int32_t freq,
       gain += dgain;
       int32_t scaled_fb = (y0 + y) >> (fb_shift + 1);
       y0 = y;
-      y = Sin::lookup(phase + scaled_fb);
-      y = ((int64_t)y * (int64_t)gain) >> 24;
+      uint32_t p = (uint32_t)phase + (uint32_t)scaled_fb;
+      int32_t s;
+      if (custom != nullptr) {
+        s = lookupCustom(custom, p);
+        y = (int32_t)(((int64_t)s * (int64_t)gain) >> 30);
+      } else {
+        s = Sin::lookup(doubled ? (int32_t)(p << 1) : (int32_t)p);
+        if (waveform)
+          s = applyOpWaveform(waveform, s, p);
+        y = ((int64_t)s * (int64_t)gain) >> 24;
+      }
       output[i] = y;
       phase += freq;
     }

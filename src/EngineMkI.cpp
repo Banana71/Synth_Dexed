@@ -22,6 +22,7 @@
  */
 
 #include "EngineMkI.h"
+#include <algorithm>
 
 #define _USE_MATH_DEFINES
 #include <math.h>
@@ -116,83 +117,130 @@ EngineMkI::EngineMkI() {
 #endif
 }
 
+// waveform helpers for the MKI log domain pipeline: sin^2 doubles
+// the log attenuation (with the sign bit separated), the shapes 2..7
+// are silent in the second half of the period (bit 23 of the phase,
+// one period = 2^24 phase units), 6/7 are rectified.
+// Returns the adjusted log value / sign, and whether the sample is
+// silent at all (second half).
+static inline bool mkiWaveAdjust(uint8_t wf, int32_t phase,
+                                 uint16_t &logval, bool &neg) {
+  if (waveformSecondHalfZero(wf) && (phase & WAVEFORM_HALF_PHASE))
+    return false; // silent
+  if (waveformSquared(wf))
+    logval = (uint16_t)std::min((int)logval * 2, 0x7ffe);
+  if (waveformRectified(wf))
+    neg = false;
+  return true;
+}
+
+inline int32_t mkiSinW(uint8_t wf, const int32_t *custom, int32_t phase, uint16_t env) {
+  uint16_t logval;
+  bool neg = false;
+
+  if (custom != nullptr) {
+    // custom waveform: linear interpolated Q30 table (256 points,
+    // one full period = 2^24 phase units); the envelope is applied
+    // linearly through the Exp2 table (the MKI env units are 1024
+    // per octave)
+    uint32_t p = (uint32_t)phase;
+    int32_t idx = (p >> 16) & 255;
+    int32_t frac = p & 0xffff;
+    int32_t y = custom[idx] + (int32_t)(((int64_t)(custom[(idx + 1) & 255] - custom[idx]) * frac) >> 16);
+    int32_t env_lin = Exp2::lookup(-((int32_t)env << 14)); // env: 1024/octave
+    return (int32_t)(((int64_t)y * env_lin) >> 28);        // Q30 * Q24 >> 28 -> MKI scale (+3 bit headroom)
+  }
+
+  // the even shapes 4..7 evaluate the base shape at twice the phase;
+  // the second-half mask below keeps the original phase
+  int32_t lookup_phase = waveformPhaseDoubled(wf) ? phase << 1 : phase;
+  logval = sinLog(lookup_phase >> (22 - SINLOG_BITDEPTH));
+  neg = (logval & NEGATIVE_BIT) != 0;
+  logval &= ~NEGATIVE_BIT;
+  if (!mkiWaveAdjust(wf, phase, logval, neg))
+    return 0;
+
+  uint16_t expVal = logval + env;
+  const uint16_t SINEXP_FILTER = 0x3FF;
+  uint16_t result = 4096 + sinExpTable[( expVal & SINEXP_FILTER ) ^ SINEXP_FILTER];
+  result >>= ( expVal >> 10 ); // exp
+
+  if( neg )
+    return (-result - 1) << 13;
+  else
+    return result << 13;
+}
+
 inline int32_t mkiSin(int32_t phase, uint16_t env) {
-    uint16_t expVal = sinLog(phase >> (22 - SINLOG_BITDEPTH)) + (env);
-    //int16_t expValShow = expVal;
-    
-    const bool isSigned = expVal & NEGATIVE_BIT;
-    expVal &= ~NEGATIVE_BIT;
-    
-    const uint16_t SINEXP_FILTER = 0x3FF;
-    uint16_t result = 4096 + sinExpTable[( expVal & SINEXP_FILTER ) ^ SINEXP_FILTER];
-    
-    //uint16_t resultB4 = result;
-    result >>= ( expVal >> 10 ); // exp
-    
-#ifdef MKIDEBUG
-    if ( ( time(NULL) % 5 ) == 0 ) {
-        if ( expValShow < 0 ) {
-            expValShow = (expValShow + 0x7FFF) * -1;
-        }
-        //TRACE(",%d,%d,%d,%d,%d,%d", phase >> (22 - SINLOG_BITDEPTH), env, expValShow, ( expVal & SINEXP_FILTER ) ^ SINEXP_FILTER, resultB4, result);
-    }
-#endif
-    
-    if( isSigned )
-        return (-result - 1) << 13;
-    else
-        return result << 13;
+  return mkiSinW(0, nullptr, phase, env);
 }
 
 void EngineMkI::compute(int32_t *output, const int32_t *input,
                         int32_t phase0, int32_t freq,
                         int32_t gain1, int32_t gain2, bool add) {
-    int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
-    int32_t gain = gain1;
-    int32_t phase = phase0;
-    const int32_t *adder = add ? output : zeros;
+  compute(output, input, phase0, freq, gain1, gain2, add, 0, nullptr);
+}
 
-    for (uint8_t i = 0; i < _N_; i++) {
-        gain += dgain;
-        int32_t y = mkiSin((phase+input[i]), gain);
-        output[i] = y + adder[i];
-        phase += freq;
-    }
+void EngineMkI::compute(int32_t *output, const int32_t *input,
+                        int32_t phase0, int32_t freq,
+                        int32_t gain1, int32_t gain2, bool add,
+                        uint8_t waveform, const int32_t *custom) {
+  int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
+  int32_t gain = gain1;
+  int32_t phase = phase0;
+  const int32_t *adder = add ? output : zeros;
+
+  for (uint8_t i = 0; i < _N_; i++) {
+    gain += dgain;
+    int32_t y = mkiSinW(waveform, custom, phase + input[i], gain);
+    output[i] = y + adder[i];
+    phase += freq;
+  }
 }
 
 void EngineMkI::compute_pure(int32_t *output, int32_t phase0, int32_t freq, int32_t gain1, int32_t gain2, bool add) {
-    int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
-    int32_t gain = gain1;
-    int32_t phase = phase0;
-    const int32_t *adder = add ? output : zeros;
-    
-    for (uint8_t i = 0; i < _N_; i++) {
-        gain += dgain;
-        int32_t y = mkiSin(phase , gain);
-        output[i] = y + adder[i];
-        phase += freq;
-    }
+  compute_pure(output, phase0, freq, gain1, gain2, add, 0, nullptr);
+}
+
+void EngineMkI::compute_pure(int32_t *output, int32_t phase0, int32_t freq, int32_t gain1, int32_t gain2, bool add,
+                             uint8_t waveform, const int32_t *custom) {
+  int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
+  int32_t gain = gain1;
+  int32_t phase = phase0;
+  const int32_t *adder = add ? output : zeros;
+
+  for (uint8_t i = 0; i < _N_; i++) {
+    gain += dgain;
+    int32_t y = mkiSinW(waveform, custom, phase, gain);
+    output[i] = y + adder[i];
+    phase += freq;
+  }
 }
 
 void EngineMkI::compute_fb(int32_t *output, int32_t phase0, int32_t freq, int32_t gain1, int32_t gain2, int32_t *fb_buf, int32_t fb_shift, bool add) {
-    int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
-    int32_t gain = gain1;
-    int32_t phase = phase0;
-    const int32_t *adder = add ? output : zeros;
-    int32_t y0 = fb_buf[0];
-    int32_t y = fb_buf[1];
-    
-    for (uint8_t i = 0; i < _N_; i++) {
-        gain += dgain;
-        int32_t scaled_fb = (y0 + y) >> (fb_shift + 1);
-        y0 = y;
-        y = mkiSin((phase+scaled_fb), gain);
-        output[i] = y + adder[i];
-        phase += freq;
-    }
-    
-    fb_buf[0] = y0;
-    fb_buf[1] = y;
+  compute_fb(output, phase0, freq, gain1, gain2, fb_buf, fb_shift, add, 0, nullptr);
+}
+
+void EngineMkI::compute_fb(int32_t *output, int32_t phase0, int32_t freq, int32_t gain1, int32_t gain2, int32_t *fb_buf, int32_t fb_shift, bool add,
+                           uint8_t waveform, const int32_t *custom) {
+  int32_t dgain = (gain2 - gain1 + (_N_ >> 1)) >> LG_N;
+  int32_t gain = gain1;
+  int32_t phase = phase0;
+  const int32_t *adder = add ? output : zeros;
+  int32_t y0 = fb_buf[0];
+  int32_t y = fb_buf[1];
+
+  for (uint8_t i = 0; i < _N_; i++) {
+    gain += dgain;
+    int32_t scaled_fb = (y0 + y) >> (fb_shift + 1);
+    y0 = y;
+    y = mkiSinW(waveform, custom, phase + scaled_fb, gain);
+    output[i] = y + adder[i];
+    phase += freq;
+  }
+
+  fb_buf[0] = y0;
+  fb_buf[1] = y;
 }
 
 // exclusively used for ALGO 6 with feedback
@@ -205,6 +253,12 @@ void EngineMkI::compute_fb2(int32_t *output, FmOpParams *parms, int32_t gain01, 
     
     phase[0] = parms[0].phase;
     phase[1] = parms[1].phase;
+    // the waveform doubling happens inside mkiSinW(); the phases and
+    // freqs stay in the original domain (one period = 2^24)
+    uint8_t wf0 = parms[0].waveform;
+    uint8_t wf1 = parms[1].waveform;
+    const int32_t *cust0 = parms[0].custom;
+    const int32_t *cust1 = parms[1].custom;
 
     parms[1].gain_out = (ENV_MAX-(parms[1].level_in >> (28-ENV_BITDEPTH)));
 
@@ -220,12 +274,12 @@ void EngineMkI::compute_fb2(int32_t *output, FmOpParams *parms, int32_t gain01, 
         // op 0
         gain[0] += dgain[0];
         y0 = y;
-        y = mkiSin(phase[0]+scaled_fb, gain[0]);
+        y = mkiSinW(wf0, cust0, phase[0]+scaled_fb, gain[0]);
         phase[0] += parms[0].freq;
         
         // op 1
         gain[1] += dgain[1];
-        y = mkiSin(phase[1]+y, gain[1]);
+        y = mkiSinW(wf1, cust1, phase[1]+y, gain[1]);
         phase[1] += parms[1].freq;
         
         output[i] = y;
@@ -245,7 +299,15 @@ void EngineMkI::compute_fb3(int32_t *output, FmOpParams *parms, int32_t gain01, 
     phase[0] = parms[0].phase;
     phase[1] = parms[1].phase;
     phase[2] = parms[2].phase;
-    
+    // the waveform doubling happens inside mkiSinW(); the phases and
+    // freqs stay in the original domain (one period = 2^24)
+    uint8_t wf[3];
+    const int32_t *cust[3];
+    for (uint8_t k = 0; k < 3; k++) {
+        wf[k] = parms[k].waveform;
+        cust[k] = parms[k].custom;
+    }
+
     parms[1].gain_out = (ENV_MAX-(parms[1].level_in >> (28-ENV_BITDEPTH)));
     parms[2].gain_out = (ENV_MAX-(parms[2].level_in >> (28-ENV_BITDEPTH)));
     
@@ -264,17 +326,17 @@ void EngineMkI::compute_fb3(int32_t *output, FmOpParams *parms, int32_t gain01, 
         // op 0
         gain[0] += dgain[0];
         y0 = y;
-        y = mkiSin(phase[0]+scaled_fb, gain[0]);
+        y = mkiSinW(wf[0], cust[0], phase[0]+scaled_fb, gain[0]);
         phase[0] += parms[0].freq;
         
         // op 1
         gain[1] += dgain[1];
-        y = mkiSin(phase[1]+y, gain[1]);
+        y = mkiSinW(wf[1], cust[1], phase[1]+y, gain[1]);
         phase[1] += parms[1].freq;
         
         // op 2
         gain[2] += dgain[2];
-        y = mkiSin(phase[2]+y, gain[2]);
+        y = mkiSinW(wf[2], cust[2], phase[2]+y, gain[2]);
         phase[2] += parms[2].freq;
         
         output[i] = y;
@@ -331,18 +393,22 @@ void EngineMkI::render(int32_t *output, FmOpParams *params, int32_t algorithm, i
                             break;
                         case 31 :
                             // one operator feedback, process exception for ALGO 32
-                            compute_fb(outptr, param.phase, param.freq, gain1, gain2, fb_buf, std::min((feedback_shift+2), (int32_t)16), add);
+                            compute_fb(outptr, param.phase, param.freq, gain1, gain2, fb_buf, std::min((feedback_shift+2), (int32_t)16), add,
+                                       param.waveform, param.custom);
                             break;
                         default:
                             // one operator feedback, normal process
-                            compute_fb(outptr, param.phase, param.freq, gain1, gain2, fb_buf, feedback_shift, add);
+                            compute_fb(outptr, param.phase, param.freq, gain1, gain2, fb_buf, feedback_shift, add,
+                                       param.waveform, param.custom);
                             break;
                     }
                 } else {
-                    compute_pure(outptr, param.phase, param.freq, gain1, gain2, add);
+                    compute_pure(outptr, param.phase, param.freq, gain1, gain2, add,
+                                 param.waveform, param.custom);
                 }
             } else {
-                compute(outptr, buf_[inbus - 1].get(), param.phase, param.freq, gain1, gain2, add);
+                compute(outptr, buf_[inbus - 1].get(), param.phase, param.freq, gain1, gain2, add,
+                        param.waveform, param.custom);
             }
             
             has_contents[outbus] = true;
