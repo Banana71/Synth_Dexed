@@ -124,6 +124,9 @@ public:
     void set_bc_controller(uint8_t range, uint8_t assign, uint8_t mode) { dexed_.setBCController(range, assign, mode); }
     void set_at_controller(uint8_t range, uint8_t assign, uint8_t mode) { dexed_.setATController(range, assign, mode); }
     void refresh_controllers() { dexed_.ControllersRefresh(); }
+
+    void set_mono_mode(bool mode) { dexed_.setMonoMode(mode); }
+    bool get_mono_mode() { return dexed_.getMonoMode(); }
     void set_mod_wheel_range(uint8_t range) { dexed_.setModWheelRange(range); }
     uint8_t get_mod_wheel_range() { return dexed_.getModWheelRange(); }
     void set_mod_wheel_target(uint8_t target) { dexed_.setModWheelTarget(target); }
@@ -294,6 +297,10 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("refresh_controllers", &PyDexed::refresh_controllers,
              "Recompute the controller modulation (the value setters like "
              "set_mod_wheel do not refresh internally)")
+        .def("set_mono_mode", &PyDexed::set_mono_mode, py::arg("mode"),
+             "Mono mode: one voice, legato state transfer between notes, "
+             "highest note priority (setMonoMode kills all sounding notes)")
+        .def("get_mono_mode", &PyDexed::get_mono_mode)
         .def("set_mod_wheel_range", &PyDexed::set_mod_wheel_range, py::arg("range"))
         .def("get_mod_wheel_range", &PyDexed::get_mod_wheel_range)
         .def("set_mod_wheel_target", &PyDexed::set_mod_wheel_target, py::arg("target"))
