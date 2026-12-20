@@ -20,6 +20,8 @@ PIANO" patch, that demonstrates the Python bindings:
                      glissando (semitone quantized glide)
   9. controllers   - pitch bend, sustain pedal, transpose, mod wheel
                      (amp tremolo + pitch vibrato) and aftertouch
+ 10. mono          - mono mode: legato state transfer vs polyphonic
+                     attacks, keyup fallback, mono + portamento
 
 The result is written as a 16 bit mono WAV file and can optionally be
 played back through the default sound device.
@@ -69,7 +71,7 @@ PHASE_GAP = 1.0        # seconds of silence between A/B phases
 
 ENGINES = (("MSFA", 0), ("MKI", 1), ("OPL", 2))
 SECTION_ORDER = ("init", "piano", "engines", "filter", "compressor", "output_stage",
-                 "velocity", "portamento", "controllers")
+                 "velocity", "portamento", "controllers", "mono")
 
 # DX7 "FM PIANO" voice, 156 bytes. The last byte is the operator
 # enable mask; loadVoiceParameters() only consumes the first 155
@@ -326,6 +328,67 @@ def sec_velocity(dexed):
     return "velocity 127, output stage off / on / 16 voices", render_program(dexed, events, sec(t + 0.8))
 
 
+def sec_mono(dexed):
+    """Mono mode: one voice, legato state transfer, note priority.
+
+    The same overlapping phrase is played polyphonic (every note gets
+    its own full attack) and monophonic (a new note overtakes the
+    running voice and inherits its envelope level - the classic mono
+    synth legato). Then detached mono notes (full attack again), the
+    keyup fallback to the highest held note, and a portamento glide
+    between legato notes.
+    """
+    dexed.set_compressor(False)
+    dexed.set_output_stage(False)
+    dexed.set_portamento(0, 0, 0)
+    dexed.load_voice(FM_PIANO)
+    dexed.render(CHUNK)  # consume the pending voice refresh
+
+    events = []
+    on = notes(dexed, events)
+    t = 0.3
+
+    # 1) polyphonic baseline: overlapping notes, each with its own
+    #    full attack (two voices briefly sounding together)
+    on(t, 60, 1.0)
+    on(t + 0.7, 64, 1.0)
+    on(t + 1.6, 67, 1.0)
+    t += 3.2
+
+    # 2) monophonic legato: the same phrase - a new note overtakes the
+    #    running voice and inherits its envelope level (no re-attack)
+    events.append((sec(t - 0.4), lambda: dexed.set_mono_mode(True)))
+    on(t, 60, 1.0)
+    on(t + 0.7, 64, 1.0)
+    on(t + 1.6, 67, 1.0)
+    t += 3.2
+
+    # 3) detached mono notes: previous key released before the next
+    #    strike, so every note gets its full attack again
+    on(t, 60, 0.8)
+    on(t + 1.1, 64, 0.8)
+    on(t + 2.2, 67, 0.8)
+    t += 3.4
+
+    # 4) keyup fallback: hold 60, add 64 (legato up), release 64 -
+    #    the voice falls back to 60 without a re-attack
+    on(t, 60, 2.2)
+    on(t + 0.7, 64, 1.2)
+    t += 2.8
+
+    # 5) mono lead with portamento: the glide follows the legato notes
+    events.append((sec(t - 0.4), lambda: dexed.set_portamento(1, 0, 70)))
+    on(t, 48, 1.2)
+    on(t + 0.8, 55, 1.2)
+    on(t + 1.6, 60, 1.2)
+    t += 3.2
+
+    events.append((sec(t), lambda: dexed.set_mono_mode(False)))
+    events.append((sec(t), lambda: dexed.set_portamento(0, 0, 0)))
+    return "mono mode: poly / legato / detached / fallback / glide", \
+        render_program(dexed, events, sec(t + 1.0))
+
+
 def sec_portamento(dexed):
     """Portamento and glissando, A/B'd between passes.
 
@@ -491,6 +554,8 @@ def build_program(dexed: Dexed, engine: str | None, only: str | None) -> list:
         sections.append(sec_portamento(dexed))
     if want("controllers"):
         sections.append(sec_controllers(dexed))
+    if want("mono"):
+        sections.append(sec_mono(dexed))
 
     if not sections:
         sys.exit(f"unknown section, choose one of: {', '.join(SECTION_ORDER)}")
