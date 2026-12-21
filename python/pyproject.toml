@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+play = ["pyaudio>=0.2"]
 
 [tool.scikit-build]
 cmake.version = ">=3.15"

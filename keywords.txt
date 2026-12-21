@@ -51,6 +51,11 @@ getNormalizer	KEYWORD2
 
 checkSystemExclusive	KEYWORD2
 
+processMidi	KEYWORD2
+setMidiChannel	KEYWORD2
+getMidiChannel	KEYWORD2
+getLastSysexStatus	KEYWORD2
+
 # Sound methods	KEYWORD2
 keyup	KEYWORD2
 keydown	KEYWORD2

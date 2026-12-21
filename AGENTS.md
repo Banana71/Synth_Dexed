@@ -12,7 +12,9 @@ A Python package with bindings (`python/synth_dexed/`) provides native x86_64/Li
 
 ### Python development
 - Install dev dependencies: `cd python && pip install -e .[dev]`
-- Run the demo: `python -m synth_dexed.demo` (options: `-o out.wav`, `--play`, `--engine MKI`, `--section filter`). It renders ~120 s showcasing voices, engines, the Q24 filter sweep, compressor, the DX7 output stage, velocity 127, portamento, pitch bend, sustain and transpose.
+- Optional realtime playback: `pip install -e .[play]` (PyAudio; on Debian/Ubuntu needs `libportaudio2` and `portaudio19-dev` to build)
+- Run the demo: `python -m synth_dexed.demo` (options: `-o out.wav`, `--play` (streams section by section to the audio device while it renders — PyAudio, no WAV file; optional extra `pip install -e .[play]`, needs PortAudio; mutually exclusive with `-o`/`--stdout`), `--no-save`, `--stdout` (WAV bytes on stdout, logs on stderr), `--engine MKI`, `--section filter`, `--bank other.syx`). It renders ~195 s: the piano section uses the FM PIANO patch, every other section plays a voice from `patches/RitCh1.syx` — a TX81Z all dump whose last message is a 32 voice DX7 bank. The bank is read through the MIDI dispatcher: the raw bank bulk message goes into `process_midi()` for validation (status 200), each voice is loaded by feeding a constructed 1-voice bulk dump through `process_midi()` (status 100); helpers in `synth_dexed/demo.py` (`get_bank()`, `load_voice_sysex()`, `prepare_bank_voice()`).
+- Programmatic use: `render_demo(engine=None, section=None, dexed=None, bank=None, log=print)` (in `synth_dexed/demo.py`) returns the rendered, normalized float32 program directly (numpy array, no file, no playback); `stream_demo(...)` streams section by section to PyAudio instead. `build_program()` returns lazy section renderers (callables returning `(title, audio)`) so both modes render each section in program order.
 - Build wheel: `cd python && pip wheel . --no-deps -w dist/`
 - **Engine quirk:** after `load_voice()` / `load_init_voice()` / `refresh_voice()`, let the synth `render()` once before the first `keydown()` — the pending voice refresh resets running voices to EG segment 2 and would kill the attack phase. `prepare_voice()` in `synth_dexed/demo.py` shows the pattern. (On hardware the audio ISR provides this gap naturally.)
 - Note: the raw `DexedSynth` binding and the high-level `Dexed` wrapper (python/synth_dexed/__init__.py) are separate layers; the wrapper adds `save_wav`, streams, list/bytes handling for `load_voice` and delegates the rest via `__getattr__`.
@@ -85,6 +87,9 @@ The compressor is disabled by default in Teensy builds (whole class is `#ifndef 
 - `getXRun()` — Buffer underrun counter
 - `getRenderTimeMax()` / `resetRenderTimeMax()` — CPU usage metrics
 - `setEngineType(uint8_t)` / `getEngineType()` — Select MSFA/MKI/OPL
+- `processMidi(buffer, len)` — Central MIDI dispatcher (see "MIDI input" below)
+- `setMidiChannel(ch)` / `getMidiChannel()` — MIDI channel filter for processMidi (0 = omni)
+- `getLastSysexStatus()` — Status code of the last SysEx handled by processMidi
 
 ### Sound methods
 - `keydown(pitch, velocity)` / `keyup(pitch)` — Note on/off
@@ -92,6 +97,15 @@ The compressor is disabled by default in Teensy builds (whole class is `#ifndef 
 - `setPitchbend(int16_t)` / `setModWheel(uint8_t)` — MIDI controllers
 - `setAftertouch(uint8_t)` / `setBreathController(uint8_t)` / `setFootController(uint8_t)`
 - `setMasterTune(int8_t)` — ±50 cents global tuning
+
+### MIDI input
+`Dexed::processMidi(const uint8_t* buffer, uint16_t len)` (`src/dexed.cpp`) is the central MIDI dispatcher: feed it raw MIDI bytes (serial stream or usbMIDI/serial buffer) and it parses Note On/Off (velocity 0 = Note Off), CC, channel aftertouch, pitch bend and Yamaha DX7 SysEx. The parser keeps its state between calls, so buffers may split messages, contain running status, and stream SysEx in chunks; system real-time bytes (0xf8-0xff) are ignored anywhere in the stream (per MIDI spec). Returns the number of complete messages dispatched.
+- CC map: 1 mod wheel, 2 breath, 4 foot, 5 portamento time, 64 sustain, 65 portamento on/off, 66 sostenuto, 120 all sound off (panic), 121 reset all controllers, 123 all notes off. Controller value setters are followed by `ControllersRefresh()` (the setters alone do not refresh).
+- Channel filter: `setMidiChannel(0)` = omni (default), 1..16 = fixed channel; `getMidiChannel()`.
+- SysEx: complete messages run through `checkSystemExclusive()`; a 1-voice bulk dump (163 bytes) is loaded immediately (`decodeVoice(data, sysex + 6)`), a bank bulk dump (4104 bytes) is only checksum-validated (there is no bank memory). Status via `getLastSysexStatus()`: the checkSystemExclusive codes, plus -12 = message longer than `DEXED_MIDI_SYSEX_MAX` (discarded). The buffer size is `DEXED_MIDI_SYSEX_MAX` (default 4104; define before including dexed.h, e.g. 163, to trade bank dumps for RAM).
+- Program change and poly aftertouch are parsed but ignored (no bank storage).
+- Python: `process_midi(bytes_or_array)`, `set_midi_channel()`, `get_midi_channel()`, `get_last_sysex_status()`; tests in `python/tests/test_midi.py` (feed everything through the parser, including the bank dump from `tools/sysex/test.syx`).
+- Usage pattern (Teensy): collect `Serial1.readBytes()` (or usbMIDI bytes) into a buffer each loop() iteration and hand it to `dexed.processMidi(buf, n)`; call it from loop(), not from the audio ISR, like the other note/control methods.
 
 ### Voice config (operator-level)
 Each operator has:

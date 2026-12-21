@@ -51,6 +51,14 @@
 
 #define NUM_VOICE_PARAMETERS 156
 
+// Maximum size of a SysEx message buffered by processMidi(): a DX7
+// bank bulk dump is 4104 bytes, a single voice bulk dump 163 bytes.
+// Define before including this header (e.g. 163) to trade bank dump
+// support for RAM.
+#ifndef DEXED_MIDI_SYSEX_MAX
+#define DEXED_MIDI_SYSEX_MAX 4104
+#endif
+
 struct ProcessorVoice {
   uint8_t midi_note;
   uint8_t velocity;
@@ -226,6 +234,14 @@ class Dexed
     float getCompressionRatio(void);
 #endif
     int16_t checkSystemExclusive(const uint8_t* sysex, const uint16_t len);
+
+    // MIDI input: feed raw MIDI bytes (serial stream or usbMIDI/serial
+    // buffer); Note On/Off, CC, pitch bend, aftertouch and Yamaha SysEx
+    // are parsed and dispatched to the synth (see processMidi in dexed.cpp)
+    uint16_t processMidi(const uint8_t* buffer, uint16_t len);
+    void setMidiChannel(uint8_t channel);
+    uint8_t getMidiChannel(void);
+    int16_t getLastSysexStatus(void);
 
     // Sound methods
     void keyup(uint8_t pitch);
@@ -406,6 +422,22 @@ class Dexed
     EngineMsfa* engineMsfa;
     EngineMkI* engineMkI;
     EngineOpl* engineOpl;
+    // MIDI input parser state (processMidi), survives between calls so
+    // the caller can feed arbitrary byte chunks
+    uint8_t midi_channel;          // 0 = omni (all channels), 1..16 = channel
+    uint8_t midi_running_status;   // running status, 0 = none
+    uint8_t midi_data[2];          // data bytes of the current message
+    uint8_t midi_data_len;         // data bytes collected so far
+    uint8_t midi_data_expected;    // data bytes needed for the status
+    uint8_t midi_sysex[DEXED_MIDI_SYSEX_MAX];
+    uint16_t midi_sysex_len;
+    bool midi_sysex_active;
+    bool midi_sysex_overflow;
+    int16_t midi_sysex_status;     // result of the last completed SysEx
+    bool processMidiByte(uint8_t byte);
+    void processMidiMessage(uint8_t status, uint8_t data1, uint8_t data2);
+    void processMidiControlChange(uint8_t cc, uint8_t value);
+    void processMidiSysexEnd(void);
     void getSamples(int16_t* buffer, uint16_t n_samples);
     void unisonKeydown(uint8_t pitch, uint8_t velo, int32_t srcnote, int32_t porta);
     bool use_compressor;

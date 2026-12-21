@@ -112,6 +112,15 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   setVelocityScale(MIDI_VELOCITY_SCALING_OFF);
   setNoteRefreshMode(false);
 
+  midi_channel = 0;
+  midi_running_status = 0;
+  midi_data_len = 0;
+  midi_data_expected = 0;
+  midi_sysex_len = 0;
+  midi_sysex_active = false;
+  midi_sysex_overflow = false;
+  midi_sysex_status = 0;
+
   engineMsfa = new EngineMsfa;
   engineMkI = new EngineMkI;
   engineOpl = new EngineOpl;
@@ -959,14 +968,14 @@ bool Dexed::getVoiceData(uint8_t* data_copy)
 
 void Dexed::setVoiceDataElement(uint8_t address, uint8_t value)
 {
-  address = constrain(address, 0, NUM_VOICE_PARAMETERS);
+  address = constrain(address, 0, NUM_VOICE_PARAMETERS - 1);
   data[address] = value;
   doRefreshVoice();
 }
 
 uint8_t Dexed::getVoiceDataElement(uint8_t address)
 {
-  address = constrain(address, 0, NUM_VOICE_PARAMETERS);
+  address = constrain(address, 0, NUM_VOICE_PARAMETERS - 1);
   return (data[address]);
 }
 
@@ -1159,7 +1168,9 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
 */
 {
   int32_t bulk_checksum_calc = 0;
-  const int8_t bulk_checksum = sysex[161];
+  // the checksum byte sits before the trailing 0xf7, for a voice bulk
+  // dump (163 bytes) and a bank bulk dump (4104 bytes) alike
+  const int8_t bulk_checksum = sysex[len - 2];
 
   // Check for SYSEX end byte
   if (sysex[len - 1] != 0xf7)
@@ -1223,6 +1234,243 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
       break;
     default:
       return(-11);
+  }
+}
+
+/*
+ * processMidi() feeds a raw MIDI byte stream into the synth: Note On/Off
+ * (including Note On with velocity 0), Control Change, Channel
+ * Aftertouch, Pitch Bend and Yamaha DX7 SysEx (parameter change, 1
+ * voice bulk dump, 32 voice bank bulk dump) are parsed and dispatched.
+ *
+ * The parser keeps its state between calls, so the buffer may end in
+ * the middle of a message, contain running status, or hold a SysEx
+ * that a later call completes with 0xf7. System real-time bytes
+ * (0xf8-0xff) are ignored anywhere in the stream, as the MIDI
+ * specification allows them to be interleaved with any message.
+ *
+ * Returns the number of complete messages dispatched to the synth.
+ *
+ * The status of the last completed SysEx is available through
+ * getLastSysexStatus(): the checkSystemExclusive() codes, plus -12 for
+ * a message longer than DEXED_MIDI_SYSEX_MAX (discarded). A received
+ * voice bulk dump is loaded immediately; a bank bulk dump is only
+ * checksum-validated (there is no bank memory to store it).
+ */
+uint16_t Dexed::processMidi(const uint8_t* buffer, uint16_t len)
+{
+  uint16_t messages = 0;
+
+  for (uint16_t i = 0; i < len; i++)
+  {
+    if ( processMidiByte(buffer[i]) )
+      messages++;
+  }
+
+  return (messages);
+}
+
+void Dexed::setMidiChannel(uint8_t channel)
+{
+  // 0 = omni (react on every channel), 1..16 = fixed MIDI channel
+  midi_channel = constrain(channel, 0, 16);
+}
+
+uint8_t Dexed::getMidiChannel(void)
+{
+  return (midi_channel);
+}
+
+int16_t Dexed::getLastSysexStatus(void)
+{
+  return (midi_sysex_status);
+}
+
+bool Dexed::processMidiByte(uint8_t byte)
+{
+  // system real-time: may appear everywhere, never touches parser state
+  if ( byte >= 0xf8 )
+    return (false);
+
+  if ( midi_sysex_active )
+  {
+    if ( byte == 0xf7 ) // EOX: the SysEx is complete
+    {
+      // the terminator is part of the message, checkSystemExclusive()
+      // expects it as the last byte (when the buffer overran, the F7
+      // only ends the discarded message)
+      if ( midi_sysex_len < DEXED_MIDI_SYSEX_MAX )
+        midi_sysex[midi_sysex_len++] = byte;
+      processMidiSysexEnd();
+      midi_running_status = 0;
+      midi_data_len = 0;
+      return (true);
+    }
+
+    if ( byte < 0x80 ) // SysEx data bytes are 7 bit
+    {
+      if ( midi_sysex_len < DEXED_MIDI_SYSEX_MAX )
+        midi_sysex[midi_sysex_len++] = byte;
+      else
+        midi_sysex_overflow = true;
+      return (false);
+    }
+
+    // any other status byte inside a SysEx aborts the (malformed)
+    // message, the new status byte is handled below
+    midi_sysex_active = false;
+  }
+
+  if ( byte >= 0x80 )
+  {
+    if ( byte == 0xf0 ) // SysEx start: collect until EOX
+    {
+      midi_sysex_active = true;
+      midi_sysex_overflow = false;
+      midi_sysex_len = 1;
+      midi_sysex[0] = 0xf0;
+      midi_running_status = 0;
+      midi_data_len = 0;
+      return (false);
+    }
+
+    if ( byte >= 0xf1 ) // system common: unused, cancels running status
+    {
+      midi_running_status = 0;
+      midi_data_len = 0;
+      return (false);
+    }
+
+    // channel voice message: becomes the new running status
+    midi_running_status = byte;
+    midi_data_len = 0;
+    // only program change and channel aftertouch carry one data byte
+    uint8_t type = byte & 0xf0;
+    midi_data_expected = (type == 0xc0 || type == 0xd0) ? 1 : 2;
+    return (false);
+  }
+
+  if ( midi_running_status == 0 ) // stray data byte without status
+    return (false);
+
+  midi_data[midi_data_len++] = byte;
+  if ( midi_data_len < midi_data_expected )
+    return (false);
+
+  // message complete: dispatch it and keep the running status
+  uint8_t data1 = midi_data[0];
+  uint8_t data2 = (midi_data_expected > 1) ? midi_data[1] : 0;
+  midi_data_len = 0;
+  processMidiMessage(midi_running_status, data1, data2);
+  return (true);
+}
+
+void Dexed::processMidiMessage(uint8_t status, uint8_t data1, uint8_t data2)
+{
+  // 0 = omni, otherwise 1..16 is compared against the raw channel
+  if ( midi_channel != 0 && (status & 0x0f) != midi_channel - 1 )
+    return;
+
+  switch (status & 0xf0)
+  {
+    case 0x80: // note off
+      keyup(data1);
+      break;
+
+    case 0x90: // note on (velocity 0 means note off)
+      if ( data2 == 0 )
+        keyup(data1);
+      else
+        keydown(data1, data2);
+      break;
+
+    case 0xb0: // control change
+      processMidiControlChange(data1, data2);
+      break;
+
+    case 0xd0: // channel aftertouch
+      setAftertouch(data1);
+      ControllersRefresh();
+      break;
+
+    case 0xe0: // pitch bend (data1 = LSB, data2 = MSB)
+      setPitchbend(data1, data2);
+      break;
+
+    default: // 0xa0 poly aftertouch / 0xc0 program change: unused
+      break;
+  }
+}
+
+void Dexed::processMidiControlChange(uint8_t cc, uint8_t value)
+{
+  switch (cc)
+  {
+    case 1: // modulation wheel
+      setModWheel(value);
+      ControllersRefresh();
+      break;
+
+    case 2: // breath controller
+      setBreathController(value);
+      ControllersRefresh();
+      break;
+
+    case 4: // foot controller
+      setFootController(value);
+      ControllersRefresh();
+      break;
+
+    case 5: // portamento time (0 = portamento off)
+      setPortamentoTime(value);
+      break;
+
+    case 64: // sustain pedal
+      setSustain(value >= 64);
+      break;
+
+    case 65: // portamento on/off
+      setPortamentoMode(value >= 64);
+      break;
+
+    case 66: // sostenuto pedal
+      setSostenuto(value >= 64);
+      break;
+
+    case 120: // all sound off
+      panic();
+      break;
+
+    case 121: // reset all controllers
+      resetControllers();
+      break;
+
+    case 123: // all notes off
+      notesOff();
+      break;
+
+    default: // unsupported controller
+      break;
+  }
+}
+
+void Dexed::processMidiSysexEnd(void)
+{
+  midi_sysex_active = false;
+
+  if ( midi_sysex_overflow )
+  {
+    midi_sysex_status = -12; // longer than DEXED_MIDI_SYSEX_MAX, discarded
+    return;
+  }
+
+  midi_sysex_status = checkSystemExclusive(midi_sysex, midi_sysex_len);
+
+  if ( midi_sysex_status == 100 ) // 1 voice bulk dump: load the voice
+  {
+    // the 155 packed voice bytes follow the 6 header bytes; a bank
+    // dump (200) is only validated, there is no bank memory here
+    decodeVoice(data, midi_sysex + 6);
   }
 }
 

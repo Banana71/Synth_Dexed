@@ -266,6 +266,18 @@ public:
 
     uint32_t get_sample_rate() const { return sample_rate_; }
 
+    uint16_t process_midi(py::buffer data) {
+        py::buffer_info info = data.request();
+        if (info.itemsize != sizeof(uint8_t))
+            throw std::runtime_error("MIDI data must be a uint8 bytes-like buffer");
+        size_t n = info.size > 0xffff ? 0xffff : static_cast<size_t>(info.size);
+        return dexed_.processMidi(static_cast<const uint8_t*>(info.ptr),
+                                  static_cast<uint16_t>(n));
+    }
+    void set_midi_channel(uint8_t channel) { dexed_.setMidiChannel(channel); }
+    uint8_t get_midi_channel() { return dexed_.getMidiChannel(); }
+    int16_t get_last_sysex_status() { return dexed_.getLastSysexStatus(); }
+
 private:
     DexedPublic dexed_;
     uint32_t sample_rate_;
@@ -432,6 +444,22 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("get_voice_data_element", &PyDexed::get_voice_data_element, py::arg("address"))
         .def("refresh_voice", &PyDexed::refresh_voice)
         .def("get_sample_rate", &PyDexed::get_sample_rate)
+        .def("process_midi", &PyDexed::process_midi, py::arg("data"),
+             "Feed raw MIDI bytes (bytes, bytearray or numpy uint8 array): "
+             "parses Note On/Off, CC, pitch bend, aftertouch and Yamaha "
+             "DX7 SysEx and dispatches them to the synth. Returns the "
+             "number of complete messages dispatched. The parser keeps "
+             "state between calls, so buffers may split messages, contain "
+             "running status or stream SysEx in chunks")
+        .def("set_midi_channel", &PyDexed::set_midi_channel, py::arg("channel"),
+             "MIDI channel filter for process_midi: 0 = omni (default), 1..16")
+        .def("get_midi_channel", &PyDexed::get_midi_channel,
+             "0 = omni, 1..16")
+        .def("get_last_sysex_status", &PyDexed::get_last_sysex_status,
+             "Status of the last SysEx completed by process_midi: same "
+             "codes as checkSystemExclusive (100 voice loaded, 200 bank "
+             "validated, 300..455 parameter change, negative = error) "
+             "plus -12 = message longer than the internal buffer")
         ;
 
     // Engine type constants
