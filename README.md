@@ -25,11 +25,14 @@ MicroDexed is licensed on the GPL v3. The msfa component (acronym for music synt
 * PPPlay : Great OPL3 implementation, with documented code :D
 * Thierry Pottier: for extreme testing, discussing about different options, images and many good suggestions for UI handling
 * Lars Pelz: Testing and documentation
-* Mark (@positionhigh) for testing
+* Mark (@positionhigh) for testing and working on MicroDexedTouch (MDT, see https://codeberg.org/positionhigh/MicroDexed-touch)
 
 ## Usage
 
-Needs a Teensy 3.5/3.6/4.x with an audio shield (SGTL5000).
+- Teensy 3.5/3.6/4.x with an audio shield (SGTL5000)
+- MiniDexed (Raspberry Pi bare metal based on Circle)
+- MicroDexed-Touch
+- Comming soon (?): ESP32, DAISY DSP
 
 ### Arduino IDE
 
@@ -76,8 +79,8 @@ the MIDI standard "sound controller" numbers for the filter):
 | 64 | `CC_SUSTAIN` | sustain pedal (>= 64 = on) |
 | 65 | `CC_PORTAMENTO_MODE` | portamento on/off |
 | 66 | `CC_SOSTENUTO` | sostenuto pedal |
-| 74 | `CC_FILTER_CUTOFF` | Q24 lowpass cutoff (0 = closed .. 127 = open) |
-| 71 | `CC_FILTER_RESONANCE` | Q24 lowpass resonance |
+| 74 | `CC_FILTER_CUTOFF` | lowpass cutoff (0 = closed .. 127 = open) |
+| 71 | `CC_FILTER_RESONANCE` | lowpass resonance |
 | 120 | `CC_ALL_SOUND_OFF` | all sound off (panic) |
 | 121 | `CC_RESET_ALL_CONTROLLERS` | reset all controllers |
 | 123 | `CC_ALL_NOTES_OFF` | all notes off |
