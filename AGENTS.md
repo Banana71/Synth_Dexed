@@ -1,6 +1,7 @@
 # Synth_Dexed — Agent Notes
 
 Full API reference: **`docs/API.md`** (English, C++ + Python).
+Data format reference: **`docs/FORMATS.md`** (VCED/VMEM/SDEX/`.syx`, byte layouts, checksum rules).
 
 ## What this is
 Arduino/Teensy library: a port of the Dexed FM synthesizer sound engine for Teensy 3.5/3.6/4.x with audio shield. No standard build system — compiled via Arduino IDE or PlatformIO.

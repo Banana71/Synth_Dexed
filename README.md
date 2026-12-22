@@ -64,7 +64,8 @@ playback:
 
 See `python/synth_dexed/demo.py` for a tour of the API and
 [docs/API.md](docs/API.md) for the full API reference (C++ and
-Python).
+Python). [docs/FORMATS.md](docs/FORMATS.md) explains the data formats
+(VCED, VMEM/VBD, SDEX, `.syx` files).
 
 ## MIDI control changes
 

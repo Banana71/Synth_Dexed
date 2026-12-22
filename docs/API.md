@@ -4,6 +4,9 @@ Complete API documentation for Synth_Dexed, a port of the Dexed FM
 synthesizer engine for Teensy 3.5/3.6/4.x (Arduino/PlatformIO) with a
 native Python binding for development, testing and audio rendering.
 
+For the byte-level data formats behind the dump APIs (VCED, VMEM/VBD,
+SDEX, ...) see [FORMATS.md](FORMATS.md).
+
 There are two API layers:
 
 | Layer | Header / module | Purpose |
