@@ -95,6 +95,25 @@ is taken away from it, so every CC routes to at most one control. In
 Python the same API exists as `set_cc_mapping()` / `get_cc_mapping()`
 (with the `CC_*` constants exported from the `synth_dexed` package).
 
+## Beyond the original DX7
+
+Synth_Dexed is DX7 SysEx compatible, but adds a few features the
+original hardware does not have (the SysEx work itself was
+*conformance*: a dump request, e.g. from a librarian, is answered with
+the VCED of the current voice, exactly like the original):
+
+- **Remappable CC table** (`setCCMapping()` / `getCCMapping()` with the
+  `CC_*` enum): on the DX7 the controller numbers are hard wired.
+- **Filter cutoff and resonance via CC 74 / 71**: the DX7 has no
+  filter at all; here the integer Q24 lowpass (`PluginFx`) can be
+  swept from a controller.
+- **Three switchable FM engines** (MSFA / MKI / OPL) instead of one.
+- **TX81Z operator waveforms** (the eight OPZ shapes plus user
+  uploaded custom tables): the DX7 operator is sine only.
+- **Q24 compressor** (host builds only) and the usual host-side
+  extras: polyphony settings, unison stack, Python bindings with WAV
+  rendering and a test suite.
+
 ## API
 
     AudioSynthDexed(uint8_t max_notes, uint16_t sample_rate);
