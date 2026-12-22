@@ -51,6 +51,11 @@
 
 #define NUM_VOICE_PARAMETERS 156
 
+// Complete DX7 1-voice bulk dump message (VCED): F0 43 0n 00 01 1B
+// <155 unpacked voice bytes> <checksum> F7. Buffer size needed for
+// getVoiceSysex().
+#define DEXED_MIDI_SYSEX_VOICE_DUMP 163
+
 // Maximum size of a SysEx message buffered by processMidi(): a DX7
 // bank bulk dump is 4104 bytes, a single voice bulk dump 163 bytes.
 // Define before including this header (e.g. 163) to trade bank dump
@@ -243,6 +248,16 @@ class Dexed
     uint8_t getMidiChannel(void);
     int16_t getLastSysexStatus(void);
 
+    // Build a complete DX7 1-voice bulk dump message (VCED, 163 bytes:
+    // F0 43 0n 00 01 1B <155 unpacked voice bytes> <checksum> F7) of
+    // the current voice into buffer. This is the answer to a dump
+    // request (F0 43 2n 00 F7, getLastSysexStatus() == 500): send the
+    // returned bytes back over MIDI. The device number n echoes the
+    // last received dump request (0 if none). Returns the message
+    // length (DEXED_MIDI_SYSEX_VOICE_DUMP) or -1 if the buffer is
+    // smaller than that.
+    int16_t getVoiceSysex(uint8_t* buffer, uint16_t size);
+
     // Sound methods
     void keyup(uint8_t pitch);
     void keydown(uint8_t pitch, uint8_t velo);
@@ -397,6 +412,7 @@ class Dexed
     };
     FRAC_NUM samplerate;
     uint8_t data[NUM_VOICE_PARAMETERS];
+    int8_t masterTuneCents;        // last setMasterTune() value (cents, 0 = center)
     uint8_t max_notes;
     uint8_t used_notes;
     PluginFx fx;
@@ -425,6 +441,7 @@ class Dexed
     // MIDI input parser state (processMidi), survives between calls so
     // the caller can feed arbitrary byte chunks
     uint8_t midi_channel;          // 0 = omni (all channels), 1..16 = channel
+    uint8_t sysex_dump_device;     // device number of the last dump request
     uint8_t midi_running_status;   // running status, 0 = none
     uint8_t midi_data[2];          // data bytes of the current message
     uint8_t midi_data_len;         // data bytes collected so far

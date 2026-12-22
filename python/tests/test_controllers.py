@@ -18,7 +18,6 @@ keeps them independent of the voice's own transpose offset.
 
 import numpy as np
 import pytest
-
 from synth_dexed import Dexed
 
 # A sustained two carrier lead voice (algorithm 4, flat sustain
@@ -43,23 +42,6 @@ SYN_LEAD = bytes((
 
 SR = 44100
 CHUNK = 128
-
-# DX7 "FM PIANO" voice: at least one operator has amp mod sensitivity,
-# so tremolo via the mod wheel / LFO amp path is audible
-FM_PIANO = bytes((
-    95, 29, 20, 50, 99, 95, 0, 0, 41, 0, 19, 0, 0, 3, 0, 6, 79, 0, 1, 0, 14,
-    95, 20, 20, 50, 99, 95, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 99, 0, 1, 0, 0,
-    95, 29, 20, 50, 99, 95, 0, 0, 0, 0, 0, 0, 0, 3, 0, 6, 89, 0, 1, 0, 7,
-    95, 20, 20, 50, 99, 95, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2, 99, 0, 1, 0, 7,
-    95, 50, 35, 78, 99, 75, 0, 0, 0, 0, 0, 0, 0, 3, 0, 7, 58, 0, 14, 0, 7,
-    96, 25, 25, 67, 99, 75, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2, 99, 0, 1, 0, 10,
-    94, 67, 95, 60, 50, 50, 50, 50,
-    4, 6, 0,
-    34, 33, 0, 0, 0, 4,
-    3, 24,
-    70, 77, 45, 80, 73, 65, 78, 79, 0, 0,
-    0x3F,
-))
 
 
 # ------------------------------------------------------------------ helpers
@@ -144,6 +126,23 @@ def tremolo_depth(audio, lfo_hz, win_ms=20.0):
     smooth = np.convolve(env, kernel, mode="valid")
     resid = env[k // 2 : k // 2 + len(smooth)] - smooth
     return float(np.std(resid) / (np.mean(env) + 1e-9))
+
+
+def sideband_ratio(audio, band_hz=9.0):
+    """Strongest FM sideband of the carrier, relative to the carrier's
+    FFT bin: vibrato (pitch modulation at the LFO rate) shows up as
+    sidebands at f0 +/- k*f_lfo, so this ratio is a robust depth
+    measure for wheel-driven pitch modulation. The carrier bin is
+    blanked, the search band spans +/- band_hz around it."""
+    x = np.asarray(audio, dtype=np.float64) * np.hanning(len(audio))
+    spec = np.abs(np.fft.rfft(x))
+    k0 = int(np.argmax(spec))
+    res = SR / len(x)
+    lo = max(1, k0 - int(band_hz / res))
+    hi = k0 + int(band_hz / res)
+    band = spec[lo:hi].copy()
+    band[max(0, k0 - lo - 2):k0 - lo + 3] = 0  # blank the carrier
+    return float(band.max() / (spec[k0] + 1e-9))
 
 
 # ------------------------------------------------------------------ fixtures
@@ -329,7 +328,7 @@ def test_sustain_off_before_keyup_releases_normally(synth):
     render_seconds(synth, 0.2)
     synth.set_sustain(False)  # pedal up before the key: normal release
     synth.keyup(60)
-    tail = render_seconds(synth, 0.8)
+    render_seconds(synth, 0.8)  # tail: the note releases without the pedal
     assert synth.get_num_notes_playing() == 0
 
 
@@ -519,6 +518,7 @@ def lead(synth):
 
 
 def test_mod_wheel_amp_target_tremolo(lead):
+    """amp target: the wheel tremolos the level, wheel 0 stays quiet."""
     lead.set_mw_controller(99, 2, 0)  # assign 2 = amp, linear
 
     lead.keydown(60, 100)
@@ -561,18 +561,6 @@ def test_mod_wheel_pitch_target_vibrato(synth):
     synth.keydown(60, 100)
     render_seconds(synth, 0.3)
 
-    def sideband_ratio(audio):
-        x = np.asarray(audio, dtype=np.float64) * np.hanning(len(audio))
-        spec = np.abs(np.fft.rfft(x))
-        k0 = int(np.argmax(spec))
-        # lfo speed 35 -> ~5-6 Hz; take the strongest bin within
-        # 4..9 Hz around the carrier on both sides
-        lo = max(1, k0 - int(9.0 / (SR / len(x))))
-        hi = k0 + int(9.0 / (SR / len(x)))
-        band = spec[lo:hi].copy()
-        band[max(0, k0 - lo - 2):k0 - lo + 3] = 0  # blank the carrier
-        return float(band.max() / (spec[k0] + 1e-9))
-
     set_wheel_value(synth, 0)
     audio_off = render_seconds(synth, 0.5)
     set_wheel_value(synth, 127)
@@ -588,22 +576,12 @@ def test_mod_wheel_pitch_target_vibrato(synth):
 def test_mod_wheel_range_scales_depth(synth):
     """the mod wheel range (0-12, like the pitch bend range) scales the
     depth of the pitch modulation: a smaller range gives shallower
-    vibrato sidebands."""
+    vibrato sidebands. Same setup as the vibrato test above, but the
+    wheel is parked at 127 and only the range is switched."""
     synth.set_mw_controller(12, 1, 0)  # pitch target, linear
     synth.keydown(60, 100)
     render_seconds(synth, 0.3)
     set_wheel_value(synth, 127)
-
-    def sideband_ratio(audio):
-        x = np.asarray(audio, dtype=np.float64) * np.hanning(len(audio))
-        spec = np.abs(np.fft.rfft(x))
-        k0 = int(np.argmax(spec))
-        res = SR / len(x)
-        lo = max(1, k0 - int(12.0 / res))
-        hi = k0 + int(12.0 / res)
-        band = spec[lo:hi].copy()
-        band[max(0, k0 - lo - 2):k0 - lo + 3] = 0  # blank the carrier
-        return float(band.max() / (spec[k0] + 1e-9))
 
     synth.set_mod_wheel_range(1)
     synth.refresh_controllers()

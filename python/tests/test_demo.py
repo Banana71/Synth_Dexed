@@ -5,21 +5,14 @@ use the short "init" section only (plus one bank-voice section).
 """
 
 import io
-import sys
-import types
 import wave
 
 import numpy as np
-
 from synth_dexed import Dexed
 from synth_dexed.demo import (
-    SECTION_GAP,
     get_bank,
     load_voice_sysex,
-    play,
     render_demo,
-    sec,
-    stream_demo,
     voice_name,
     write_wav,
 )
@@ -101,93 +94,3 @@ def test_demo_section_with_bank_voice():
     assert audio.dtype == np.float32
     assert len(audio) > 44100  # several seconds of audio
     assert float(np.max(np.abs(audio))) > 0.01  # audible content
-
-
-# ---------------------------------------------------------------------
-# Playback (--play, PyAudio)
-# ---------------------------------------------------------------------
-
-def fake_pyaudio(opened):
-    """Build a fake pyaudio module recording the stream parameters."""
-
-    class FakeStream:
-        def __init__(self):
-            self.writes = []
-
-        def write(self, data):
-            self.writes.append(data)
-
-        def stop_stream(self):
-            opened["stopped"] = True
-
-        def close(self):
-            opened["closed"] = True
-
-    class FakePyAudio:
-        def __init__(self):
-            opened["initialized"] = True
-
-        def open(self, **kwargs):
-            opened["kwargs"] = kwargs
-            opened["stream"] = FakeStream()
-            return opened["stream"]
-
-        def terminate(self):
-            opened["terminated"] = True
-
-    return types.SimpleNamespace(PyAudio=FakePyAudio, paInt16=8)
-
-
-def test_play_uses_pyaudio(monkeypatch):
-    opened = {}
-    monkeypatch.setitem(sys.modules, "pyaudio", fake_pyaudio(opened))
-
-    audio = np.zeros(1000, dtype=np.float32)
-    audio[::100] = 0.5
-    play(audio, log=silent())
-
-    assert opened["initialized"]
-    kwargs = opened["kwargs"]
-    assert kwargs["format"] == 8  # pyaudio.paInt16 of the fake module
-    assert kwargs["channels"] == 1
-    assert kwargs["rate"] == 44100
-    assert kwargs["output"] is True
-
-    # the written payload is 16 bit little endian mono, all samples
-    stream = opened["stream"]
-    assert all(len(w) % 2 == 0 for w in stream.writes)  # whole frames
-    data = np.frombuffer(b"".join(stream.writes), dtype="<i2")
-    assert len(data) == len(audio)
-    assert opened["stopped"] and opened["closed"] and opened["terminated"]
-
-
-def test_play_without_pyaudio_degrades(monkeypatch):
-    # import of pyaudio fails -> hint is logged, no exception
-    monkeypatch.setitem(sys.modules, "pyaudio", None)
-
-    messages = []
-    play(np.zeros(100, dtype=np.float32), log=messages.append)
-
-    assert len(messages) == 1
-    assert "pyaudio" in messages[0]
-
-
-def test_stream_demo_streams_while_rendering(monkeypatch):
-    """--play streams section by section: no full-program buffer, each
-    section normalized on its own, section gap appended as silence."""
-    opened = {}
-    monkeypatch.setitem(sys.modules, "pyaudio", fake_pyaudio(opened))
-
-    stream_demo(section="init", log=silent())
-
-    assert opened["initialized"] and opened["terminated"]
-    data = np.frombuffer(b"".join(opened["stream"].writes), dtype="<i2")
-
-    # section audio + section gap, identical to the file rendering
-    expected = len(render_demo(section="init", log=silent()))
-    assert len(data) == expected
-    assert len(data) > sec(SECTION_GAP)  # the section itself contributed
-
-    # the streamed section was normalized to PEAK_TARGET on its own
-    peak = float(np.max(np.abs(data.astype(np.float32)))) / 32767.0
-    assert abs(peak - 0.9) < 0.001

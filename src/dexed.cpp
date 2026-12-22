@@ -62,6 +62,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   currentNote = 0;
   resetControllers();
   controllers.masterTune = 0;
+  masterTuneCents = 0;
   controllers.opSwitch = 0x3f; // enable all operators
   for (uint8_t op = 0; op < 6; op++) {
     op_waveform_[op] = 0;
@@ -105,6 +106,10 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   setMonoMode(false);
   setUnison(1);
   loadInitVoice();
+  // the operator enable byte is not part of the 155 byte VCED data
+  // (loadVoiceParameters only copies those), so set it here: all
+  // operators on, matching controllers.opSwitch above
+  data[155] = 0x3f;
 
   xrun = 0;
   render_time_max = 0;
@@ -113,6 +118,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   setNoteRefreshMode(false);
 
   midi_channel = 0;
+  sysex_dump_device = 0;
   midi_running_status = 0;
   midi_data_len = 0;
   midi_data_expected = 0;
@@ -892,7 +898,7 @@ bool Dexed::decodeVoice(uint8_t* new_data, uint8_t* encoded_data)
   //  DEXED_LFO_AMP_MOD_DEP,    // 14
   memcpy(&new_data[DEXED_VOICE_OFFSET + DEXED_LFO_SPEED], &encoded_data[112], 4);
   tmp = encoded_data[116];
-  *(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_PITCH_MOD_SENS) = (tmp & 0x30) >> 4;
+  *(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_PITCH_MOD_SENS) = (tmp & 0x70) >> 4;
   *(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_WAVE) = (tmp & 0x0e) >> 1;
   *(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_SYNC) = (tmp & 0x01);
   *(p_data + DEXED_VOICE_OFFSET + DEXED_TRANSPOSE) = encoded_data[117];
@@ -1152,7 +1158,7 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
 /*
         -1:     SysEx end status byte not detected.
         -2:     SysEx vendor not Yamaha.
-        -3:     Unknown SysEx parameter change.
+        -3:     Not a SysEx parameter change.
         -4:     Unknown SysEx voice or function.
         -5:     Not a SysEx voice bulk upload.
         -6:     Wrong length for SysEx voice bulk upload (not 155).
@@ -1161,10 +1167,14 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
         -9:     Wrong length for SysEx bank bulk upload (not 4096).
         -10:    Checksum error for bank.
         -11:    Unknown SysEx message.
-	64-77:	Function parameter changed.
-	100:	Voice loaded.
-	200:	Bank loaded.
-	300-455:	Voice parameter changed.
+        -12:    (processMidi) message longer than DEXED_MIDI_SYSEX_MAX.
+        -13:    DX7II-only format (ACED/AMEM/PMEM), not supported.
+        -14:    Dump request for an unsupported format (only VCED is dumped).
+	64-77:  Function parameter changed.
+	100:    Voice loaded.
+	200:    Bank loaded.
+	300-455: Voice parameter changed.
+	500:    Dump request (VCED) received, answer with getVoiceSysex().
 */
 {
   int32_t bulk_checksum_calc = 0;
@@ -1180,11 +1190,35 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
   if (sysex[1] != 0x43)
     return(-2);
 
+  // sub-status 0 = bulk dump, 1 = parameter change, 2 = dump request;
+  // the low nibble of the byte is the device number
+  const uint8_t sub_status = (sysex[2] & 0x70) >> 4;
+  const uint8_t format = sysex[3] & 0x7f;
+
+  // DX7II-only formats (ACED/AMEM/PMEM and the DX7II performance
+  // parameter/bank select format) are not supported
+  if ( format == 0x05 || format == 0x06 || format == 0x19 || format == 0x7e )
+    return(-13);
+
   // Decode SYSEX by means of length
   switch (len)
   {
-    case 7: // parse parameter change
-      if (((sysex[3] & 0x7c) >> 2) != 0 && ((sysex[3] & 0x7c) >> 2) != 2)
+    case 5: // dump request: F0 43 2n ff F7
+      if (sub_status != 2)
+        return(-11);
+
+      if (format != 0) // only the 1-voice (VCED) request is answered
+        return(-14);
+
+      // remember the requester for getVoiceSysex()
+      sysex_dump_device = sysex[2] & 0x0f;
+      return(500);
+
+    case 7: // parameter change: F0 43 1n gg pp vv F7
+      if (sub_status != 1)
+        return(-3);
+
+      if ( ((sysex[3] & 0x7c) >> 2) != 0 && ((sysex[3] & 0x7c) >> 2) != 2 )
         return(-3);
 
       if ((sysex[3] & 0x7c) >> 2 == 0) // Voice parameter
@@ -1194,12 +1228,77 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
 	return((sysex[4] & 0x7f) + ((sysex[3] & 0x03) * 128)+300);
       }
       else if ((sysex[3] & 0x7c) >> 2 == 2) // Function parameter
+      {
+        if (sysex[4] < 64 || sysex[4] > 77)
+          return(-4);
+
+        switch (sysex[4])
+        {
+          case 64: // master tune, 50 = center (-50..+49 cents)
+            setMasterTune(sysex[5] - 50);
+            break;
+
+          case 65: // pitch bend range
+            setPitchbendRange(sysex[5]);
+            break;
+
+          case 66: // pitch bend step
+            setPitchbendStep(sysex[5]);
+            break;
+
+          case 67: // portamento mode
+            setPortamentoMode(sysex[5]);
+            break;
+
+          case 68: // portamento glissando
+            setPortamentoGlissando(sysex[5]);
+            break;
+
+          case 69: // portamento time
+            setPortamentoTime(sysex[5]);
+            break;
+
+          case 70: // modulation wheel range
+            setModWheelRange(sysex[5]);
+            break;
+
+          case 71: // modulation wheel assign (bit 0 pitch, 1 amp, 2 EG bias)
+            setModWheelTarget(sysex[5]);
+            break;
+
+          case 72: // foot controller range
+            setFootControllerRange(sysex[5]);
+            break;
+
+          case 73: // foot controller assign
+            setFootControllerTarget(sysex[5]);
+            break;
+
+          case 74: // breath controller range
+            setBreathControllerRange(sysex[5]);
+            break;
+
+          case 75: // breath controller assign
+            setBreathControllerTarget(sysex[5]);
+            break;
+
+          case 76: // after touch range
+            setAftertouchRange(sysex[5]);
+            break;
+
+          case 77: // after touch assign
+            setAftertouchTarget(sysex[5]);
+            break;
+        }
+
+        ControllersRefresh();
         return(sysex[4]);
+      }
       else
-	return(-4);
+        return(-4);
       break;
-    case 163: // 1 Voice bulk upload
-      if ((sysex[3] & 0x7f) != 0)
+    case 163: // 1 Voice bulk upload (VCED, 155 unpacked bytes)
+      if (sub_status != 0 || format != 0)
         return(-5);
 
       if (((sysex[4] << 7) | sysex[5]) != 0x9b)
@@ -1216,7 +1315,7 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
       return(100);
       break;
     case 4104: // 1 Bank bulk upload
-      if ((sysex[3] & 0x7f) != 9)
+      if (sub_status != 0 || format != 9)
         return(-8);
 
       if (((sysex[4] << 7) | sysex[5]) != 0x1000)
@@ -1237,11 +1336,42 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
   }
 }
 
+int16_t Dexed::getVoiceSysex(uint8_t* buffer, uint16_t size)
+{
+  if ( buffer == NULL || size < DEXED_MIDI_SYSEX_VOICE_DUMP )
+    return(-1);
+
+  uint16_t i = 0;
+  uint8_t checksum = 0;
+
+  buffer[i++] = 0xf0;
+  buffer[i++] = 0x43;                           // Yamaha
+  buffer[i++] = 0x00 | (sysex_dump_device & 0x0f); // bulk dump, device number
+  buffer[i++] = 0x00;                           // format: VCED
+  buffer[i++] = 0x01;                           // byte count 155 as
+  buffer[i++] = 0x1b;                           // 7-bit MSB/LSB pair
+
+  // the internal voice data is the unpacked VCED layout (155 bytes
+  // + the operator enable byte, which is not part of VCED)
+  for (uint8_t v = 0; v < 155; v++)
+  {
+    buffer[i] = data[v];
+    checksum -= buffer[i];
+    i++;
+  }
+
+  buffer[i++] = checksum & 0x7f;
+  buffer[i++] = 0xf7;
+
+  return (i);
+}
+
 /*
  * processMidi() feeds a raw MIDI byte stream into the synth: Note On/Off
  * (including Note On with velocity 0), Control Change, Channel
  * Aftertouch, Pitch Bend and Yamaha DX7 SysEx (parameter change, 1
- * voice bulk dump, 32 voice bank bulk dump) are parsed and dispatched.
+ * voice bulk dump, 32 voice bank bulk dump, dump request) are parsed
+ * and dispatched.
  *
  * The parser keeps its state between calls, so the buffer may end in
  * the middle of a message, contain running status, or hold a SysEx
@@ -1255,7 +1385,10 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
  * getLastSysexStatus(): the checkSystemExclusive() codes, plus -12 for
  * a message longer than DEXED_MIDI_SYSEX_MAX (discarded). A received
  * voice bulk dump is loaded immediately; a bank bulk dump is only
- * checksum-validated (there is no bank memory to store it).
+ * checksum-validated (there is no bank memory to store it). A dump
+ * request (500) is answered by the caller: getVoiceSysex() builds the
+ * complete 1-voice bulk dump message of the current voice, ready to
+ * be sent back over MIDI.
  */
 uint16_t Dexed::processMidi(const uint8_t* buffer, uint16_t len)
 {
@@ -1468,9 +1601,9 @@ void Dexed::processMidiSysexEnd(void)
 
   if ( midi_sysex_status == 100 ) // 1 voice bulk dump: load the voice
   {
-    // the 155 packed voice bytes follow the 6 header bytes; a bank
-    // dump (200) is only validated, there is no bank memory here
-    decodeVoice(data, midi_sysex + 6);
+    // the 155 unpacked VCED voice bytes follow the 6 header bytes; a
+    // bank dump (200) is only validated, there is no bank memory here
+    loadVoiceParameters(midi_sysex + 6);
   }
 }
 
@@ -1498,12 +1631,15 @@ void Dexed::setMasterTune(int8_t mastertune)
 {
   mastertune = constrain(mastertune, -99, 99);
 
+  masterTuneCents = mastertune;
   controllers.masterTune = (int(mastertune / 100.0 * 0x4000) << 11) * (1.0 / 12.0);
 }
 
 int8_t Dexed::getMasterTune(void)
 {
-  return (controllers.masterTune);
+  // controllers.masterTune holds the scaled pitch factor used by the
+  // engine, the plain setting (in cents, 0 = center) is kept separately
+  return (masterTuneCents);
 }
 
 void Dexed::setModWheel(uint8_t value)

@@ -1,67 +1,51 @@
 #!/usr/bin/env python3
 """Synth_Dexed demo program.
 
-Renders a short audio program (~120 s) that demonstrates the Python
-bindings:
+Renders a ~195 s program that exercises the whole Python API and writes
+it as a 16 bit mono WAV (demo.wav). One section per API area:
 
-  1. init voice    - the plain single-operator INIT VOICE patch
-  2. piano         - the DX7 "FM PIANO" patch with melody and chords
-                     (the only section that uses it)
-  3. engines       - the same phrase on every engine (MSFA / MKI / OPL)
-  4. filter        - cutoff sweep over an arpeggio (PluginFx,
-                     integer Q24 fixed point math)
-  5. compressor    - same chords with the compressor off and on
-                     (integer Q24 fixed point math)
-  6. output stage  - the DX7 voice DAC quantization, A/B'd off/on/off/on
-                     over the same phrase (quiet, so the grain is
-                     audible)
-  7. velocity      - dense chords and a 16 voice wall at full MIDI
-                     velocity (127), output stage off and on
-  8. portamento    - the same phrase with portamento off, on and as
-                     glissando (semitone quantized glide)
-  9. controllers   - pitch bend, sustain pedal, transpose, mod wheel
-                     (amp tremolo + pitch vibrato) and aftertouch
- 10. waveforms     - the eight TX81Z operator waveforms plus a user
-                     uploaded square table, one held tone each
- 11. mono          - mono mode: legato state transfer vs polyphonic
-                     attacks, keyup fallback, mono + portamento
- 12. unison        - unison stack: 1 / 2 / 4 / 8 detuned voices per
-                     note, defaults and a wide custom spread
+    1. init         - the plain single-operator INIT VOICE
+    2. piano        - the DX7 "FM PIANO" patch (the only section using it)
+    3. engines      - the same phrase on MSFA, MKI and OPL
+    4. filter       - cutoff sweep (integer Q24 fixed point PluginFx)
+    5. compressor   - the Q24 compressor, same chords off and on
+    6. output_stage - the DX7 voice DAC quantization, A/B'd off/on/off/on
+    7. velocity     - dense chord walls at velocity 127, output stage off/on
+    8. portamento   - glide off / continuous / glissando (quantized)
+    9. controllers  - pitch bend, sustain, transpose, modwheel, aftertouch
+   10. waveforms    - the eight TX81Z shapes plus an uploaded square table
+   11. mono         - legato vs. poly attacks, keyup fallback, mono glide
+   12. unison       - 1 / 2 / 4 / 8 detuned voices per note
 
-The FM PIANO patch is only used for the piano section. Every other
-section plays a voice from patches/RitCh1.syx (a TX81Z all dump whose
-last message is a 32 voice DX7 bank). The bank is read through the
-central MIDI dispatcher: the raw bank bulk message goes into
-process_midi() for validation, and every voice is loaded by feeding a
-1-voice bulk dump through process_midi(), exactly like the hardware
-receiving SysEx (see get_bank() / load_voice_sysex() below).
+How it works
+------------
+Every section is a lazy callable (see build_program()): it sets up the
+synth, returns (title, audio) and schedules its notes/parameter changes
+as (time_in_samples, callable) events that render_program() fires at
+render() chunk boundaries (~2.9 ms). render_demo() runs the sections in
+order on ONE engine instance and normalizes the program to PEAK_TARGET.
 
-The result is written as a 16 bit mono WAV file and can also be
-obtained directly: programmatically through render_demo() (which
-returns the float32 samples) or on stdout with --stdout (for piping
-into aplay/ffplay/sox). With --play nothing is rendered to a buffer
-or file first: every section is streamed to the default audio device
-(PyAudio) as it is rendered.
+All sections except the piano play voices from patches/RitCh1.syx (a
+TX81Z all dump whose last message is a 32 voice DX7 bank). The bank is
+read through the central MIDI dispatcher, like on hardware: the raw
+bank bulk message goes into process_midi() for validation (status 200),
+each voice is loaded by feeding a constructed 1-voice bulk dump (VCED)
+through process_midi() (status 100) - see get_bank()/load_voice_sysex().
+
+Engine quirk: load_init_voice()/load_voice()/refresh_voice() arm a
+pending refresh that is applied inside the *next* render() call and
+resets running voices to EG segment 2 - a note started immediately
+after a load would lose its attack. prepare_voice() renders one chunk
+in between; on hardware the audio ISR provides this gap naturally.
 
 Usage:
 
     python -m synth_dexed.demo                     # render demo.wav
     python -m synth_dexed.demo -o out.wav          # choose output file
-    python -m synth_dexed.demo --play             # stream to audio device
-    python -m synth_dexed.demo --stdout | aplay   # WAV bytes on stdout
+    python -m synth_dexed.demo --stdout | aplay    # WAV bytes on stdout
     python -m synth_dexed.demo --engine MKI        # one engine only
     python -m synth_dexed.demo --section filter    # one section only
     python -m synth_dexed.demo --bank other.syx    # another patch bank
-
-Engine note
------------
-The engine evaluates pending voice refreshes (load_init_voice(),
-load_voice(), refresh_voice()) lazily inside the *next* render() call
-and thereby resets running voices to EG segment 2. A note started
-right after loading a voice would lose its attack phase. Therefore
-always render a short buffer between loading a voice and the first
-keydown (prepare_voice() below). On hardware the audio interrupt
-provides this gap naturally.
 """
 
 from __future__ import annotations
@@ -92,7 +76,8 @@ PHASE_GAP = 1.0        # seconds of silence between A/B phases
 # DX7 bank with 32 voices used by every section except the piano one
 # (a TX81Z all dump whose last message is a 4104 byte, 32 voice bank
 # in DX7 bulk format; the voices are loaded through the MIDI SysEx
-# path, see get_bank() / load_voice_sysex() below)
+# path as real 1-voice bulk dumps, see get_bank() / load_voice_sysex()
+# below)
 PATCH_BANK = Path(__file__).resolve().parents[2] / "patches" / "RitCh1.syx"
 
 ENGINES = (("MSFA", 0), ("MKI", 1), ("OPL", 2))
@@ -185,21 +170,59 @@ def get_bank(dexed: Dexed, path: Path | str | None = None) -> list[bytes]:
     return _bank_cache[key]
 
 
+def unpack_voice(packed: bytes) -> bytes:
+    """Unpack a 128 byte VMEM bank voice into the 155 byte unpacked
+    VCED format (the mirror of the engine's decodeVoice(), which packs
+    6x17+26 bytes into 6x21+19). Parameter numbers/offsets match the
+    VCED layout, so the result can be sent as a real 1-voice bulk dump
+    (see pack_voice_dump below)."""
+    packed = bytes(packed)
+    if len(packed) != 128:
+        raise ValueError(f"packed voice must be 128 bytes, got {len(packed)}")
+    voice = bytearray(155)
+    for op in range(6):
+        p = op * 17
+        v = op * 21
+        voice[v:v + 11] = packed[p:p + 11]           # EG rates/levels, scaling
+        voice[v + 11] = packed[p + 11] & 0x03         # left curve
+        voice[v + 12] = (packed[p + 11] & 0x0c) >> 2  # right curve
+        voice[v + 13] = packed[p + 12] & 0x07         # rate scaling
+        voice[v + 20] = (packed[p + 12] & 0x78) >> 3  # detune
+        voice[v + 14] = packed[p + 13] & 0x03         # amp mod sensitivity
+        voice[v + 15] = (packed[p + 13] & 0x1c) >> 2  # key velocity sensitivity
+        voice[v + 16] = packed[p + 14]                # output level
+        voice[v + 17] = packed[p + 15] & 0x01         # osc mode
+        voice[v + 18] = (packed[p + 15] & 0x3e) >> 1  # freq coarse
+        voice[v + 19] = packed[p + 16]                # freq fine
+    voice[126:134] = packed[102:110]                  # pitch EG rates/levels
+    voice[134] = packed[110] & 0x1f                   # algorithm
+    voice[135] = packed[111] & 0x07                   # feedback
+    voice[136] = (packed[111] & 0x08) >> 3            # oscillator key sync
+    voice[137:141] = packed[112:116]                  # LFO speed/delay/depths
+    voice[141] = packed[116] & 0x01                   # LFO sync
+    voice[142] = (packed[116] & 0x0e) >> 1            # LFO waveform
+    voice[143] = (packed[116] & 0x70) >> 4            # LFO pitch mod sens
+    voice[144] = packed[117]                          # transpose
+    voice[145:155] = packed[118:128]                  # voice name
+    return bytes(voice)
+
+
 def pack_voice_dump(packed: bytes) -> bytes:
-    """Wrap a 128 byte packed voice into a 163 byte DX7 1-voice bulk
-    dump message (the trailing 27 function bytes are zero and ignored
-    by the engine)."""
-    voice = bytes(packed) + bytes(27)  # 155 byte data block
+    """Build a 163 byte DX7 1-voice bulk dump (VCED) message carrying a
+    128 byte packed bank voice: the voice is unpacked into the 155 byte
+    VCED data block first, exactly like the hardware transmits its edit
+    buffer (F0 43 0n 00 01 1B <155 bytes> <cs> F7)."""
+    voice = unpack_voice(packed)
     checksum = -(sum(voice)) & 0x7F
     return (bytes((0xF0, 0x43, 0x00, 0x00, 0x01, 0x1B)) + voice
             + bytes((checksum, 0xF7)))
 
 
 def load_voice_sysex(dexed: Dexed, packed: bytes) -> str:
-    """Load one voice by feeding a 1-voice bulk dump through the central
-    MIDI dispatcher (processMidi), like the hardware receiving SysEx.
-    Returns the patch name. Does not render: a pending voice refresh is
-    consumed by the next render call."""
+    """Load one voice by feeding a 1-voice bulk dump (VCED) through the
+    central MIDI dispatcher (processMidi), like the hardware receiving
+    SysEx. Returns the patch name. Does not render: a pending voice
+    refresh is consumed by the next render call."""
     dexed.process_midi(pack_voice_dump(packed))
     status = dexed.get_last_sysex_status()
     if status != 100:
@@ -234,6 +257,16 @@ def render_program(dexed: Dexed, events: list, n_samples: int) -> np.ndarray:
     return out
 
 
+def notes(dexed: Dexed, events: list):
+    """Return an on(t, pitch, dur, vel) closure that appends key events."""
+
+    def on(t: float, pitch: int, dur: float, vel: int = 100) -> None:
+        events.append((sec(t), lambda p=pitch, v=vel: dexed.keydown(p, v)))
+        events.append((sec(t + dur), lambda p=pitch: dexed.keyup(p)))
+
+    return on
+
+
 def ramp(t0: float, t1: float, fn, v0: float, v1: float, cast=float) -> list:
     """Cosine-eased parameter ramp fn(v) between t0 and t1 (seconds).
 
@@ -254,17 +287,9 @@ def ramp(t0: float, t1: float, fn, v0: float, v1: float, cast=float) -> list:
 # Sections: each function returns (title, float32 audio)
 # ----------------------------------------------------------------------
 
-def notes(dexed: Dexed, events: list):
-    """Return an on(t, pitch, dur, vel) closure that appends key events."""
-
-    def on(t: float, pitch: int, dur: float, vel: int = 100) -> None:
-        events.append((sec(t), lambda p=pitch, v=vel: dexed.keydown(p, v)))
-        events.append((sec(t + dur), lambda p=pitch: dexed.keyup(p)))
-
-    return on
-
 
 def sec_init(dexed: Dexed):
+    """INIT VOICE (single operator sine): a plain motif as reference."""
     dexed.set_engine_type(0)  # MSFA
     dexed.set_gain(1.0)
     dexed.set_compressor(False)
@@ -282,6 +307,7 @@ def sec_init(dexed: Dexed):
 
 
 def sec_piano(dexed: Dexed):
+    """The FM PIANO patch: melody with a closing chord."""
     prepare_voice(dexed, FM_PIANO)
 
     events = []
@@ -296,6 +322,8 @@ def sec_piano(dexed: Dexed):
 
 
 def sec_engine(dexed: Dexed, name: str, engine_id: int):
+    """The same overlapping phrase on one engine (called for each of
+    MSFA / MKI / OPL)."""
     dexed.set_engine_type(engine_id)
     voice = prepare_bank_voice(dexed, get_bank(dexed)[0])  # FM-Rhodes
 
@@ -309,6 +337,7 @@ def sec_engine(dexed: Dexed, name: str, engine_id: int):
 
 
 def sec_filter(dexed: Dexed):
+    """Q24 lowpass cutoff sweep (open -> dark -> open) over an arpeggio."""
     dexed.set_engine_type(0)  # MSFA
     voice = prepare_bank_voice(dexed, get_bank(dexed)[6])  # Leadharp
     dexed.set_filter_resonance(0.65)
@@ -334,6 +363,7 @@ def sec_filter(dexed: Dexed):
 
 
 def sec_compressor(dexed: Dexed):
+    """Repeated chords, compressor switches on after 3.1 s (A/B)."""
     voice = prepare_bank_voice(dexed, get_bank(dexed)[29])  # STRINGS M2
 
     events = []
@@ -349,16 +379,8 @@ def sec_compressor(dexed: Dexed):
 
 
 def sec_output_stage(dexed: Dexed):
-    """DX7 voice output stage ("4 bit compression"), A/B'd by phrase.
-
-    The stage quantizes every voice sample through the DX7's floating
-    point DAC format (12 bit mantissa + scale exponent, per voice,
-    before the mix - see src/output_stage.h). Level and envelope are
-    preserved; what changes is the precision, the subtle quantization
-    grain the original hardware adds. The same phrase is played off,
-    on, off, on so the difference can be compared directly. Quiet,
-    sustained notes make the grain easiest to hear.
-    """
+    """The DX7 voice DAC quantization (output stage), same phrase
+    off/on/off/on - quiet notes so the quantization grain is audible."""
     dexed.set_compressor(False)
     dexed.set_output_stage(False)
     voice = prepare_bank_voice(dexed, get_bank(dexed)[27])  # St Pad  4c
@@ -380,19 +402,9 @@ def sec_output_stage(dexed: Dexed):
 
 
 def sec_velocity(dexed):
-    """Full MIDI velocity (127) with the output stage on.
-
-    The loudest case for the output stage: dense chords at velocity
-    127 push the summed voices towards the 2^19 pcm window. With the
-    DX7 voice DAC quantization engaged (per voice, level preserving)
-    the peaks stay inside int16 - the section renders the same chord
-    wall output stage off and on so the level can be compared directly.
-
-    Note: the engine places a full velocity voice at ~1/16 of the pcm
-    window (the DX7 voice frame headroom, see Dexed::getSamples()), so
-    the walls fit without clipping; the gain 0.75 keeps a little extra
-    margin for the low register walls, which carry the most energy.
-    """
+    """Dense chord walls at velocity 127, output stage off and on - the
+    loudest case for the DAC quantization (gain 0.75 leaves headroom for
+    the low walls; a full voice sits at ~1/16 of the pcm window)."""
     dexed.set_compressor(False)
     dexed.set_output_stage(False)
     dexed.set_portamento(0, 0, 0)
@@ -433,14 +445,8 @@ def sec_velocity(dexed):
 
 
 def sec_unison(dexed):
-    """Unison stack: several detuned voices per note.
-
-    The same note is played with 1 (off), 2, 4 and 8 unison voices -
-    each detuned by its own cent offset (symmetric defaults that grow
-    with the voice count) - and finally with a wide custom spread.
-    The detuned voices beat against each other, which fattens the
-    tone the more voices are stacked.
-    """
+    """The same notes with 1 (reference), 2, 4 and 8 detuned voices per
+    note, then a wide custom spread - the stack fattens the tone."""
     dexed.set_compressor(False)
     dexed.set_output_stage(False)
     dexed.set_portamento(0, 0, 0)
@@ -474,15 +480,9 @@ def sec_unison(dexed):
 
 
 def sec_waveforms(dexed: Dexed):
-    """TX81Z operator waveforms, one held tone per shape.
-
-    Every pass plays the same sustained note; between passes the
-    operator waveform of the whole voice switches through the eight
-    TX81Z shapes (sine, sin^2, half sine, ... and the four "even"
-    variants at double phase) and finally a user uploaded square
-    table. The timbre change per shape is directly comparable
-    because pitch, level and envelope stay identical.
-    """
+    """One held tone per TX81Z waveform: the eight shapes, then an
+    uploaded square table, then back to sine - pitch and level stay
+    identical so the timbre change is directly comparable."""
     dexed.set_compressor(False)
     dexed.set_output_stage(False)
     dexed.set_portamento(0, 0, 0)
@@ -530,15 +530,9 @@ def sec_waveforms(dexed: Dexed):
 
 
 def sec_mono(dexed):
-    """Mono mode: one voice, legato state transfer, note priority.
-
-    The same overlapping phrase is played polyphonic (every note gets
-    its own full attack) and monophonic (a new note overtakes the
-    running voice and inherits its envelope level - the classic mono
-    synth legato). Then detached mono notes (full attack again), the
-    keyup fallback to the highest held note, and a portamento glide
-    between legato notes.
-    """
+    """Mono mode: the same phrase polyphonic vs. monophonic legato (a
+    new note inherits the running envelope), detached mono notes, the
+    keyup fallback to the highest held note, and a mono glide."""
     dexed.set_compressor(False)
     dexed.set_output_stage(False)
     dexed.set_portamento(0, 0, 0)
@@ -590,12 +584,8 @@ def sec_mono(dexed):
 
 
 def sec_portamento(dexed):
-    """Portamento and glissando, A/B'd between passes.
-
-    Every pass plays the same ascending phrase; the first pass has
-    portamento off, the second glides continuously to the next note
-    and the third quantizes the glide to whole semitones (glissando).
-    """
+    """The same ascending phrase three times: portamento off, gliding
+    to each next note, and the glide quantized to semitones."""
     dexed.set_compressor(False)
     dexed.set_output_stage(False)
     dexed.set_portamento(0, 0, 0)  # off
@@ -619,6 +609,8 @@ def sec_portamento(dexed):
 
 
 def sec_controllers(dexed: Dexed):
+    """Pitch bend ramp, sustain pedal, transpose, then modwheel amp
+    tremolo / pitch vibrato and aftertouch on fresh piano strikes."""
     dexed.set_compressor(False)
     dexed.set_output_stage(False)
     dexed.set_portamento(0, 0, 0)  # the portamento section leaves it on
@@ -719,57 +711,6 @@ def write_wav(path_or_file, samples: np.ndarray) -> None:
         wf.writeframes(pcm.tobytes())
 
 
-def open_output_stream(log=print):
-    """Open a blocking PyAudio output stream (16 bit mono).
-
-    Returns (pyaudio, stream), or None if playback is unavailable
-    (module missing or no usable output device); the reason is logged.
-    """
-    try:
-        import pyaudio
-    except (ImportError, OSError):
-        log("pyaudio not available - skipping playback "
-            "(pip install pyaudio; Debian/Ubuntu: sudo apt install "
-            "libportaudio2 portaudio19-dev)")
-        return None
-    try:
-        pya = pyaudio.PyAudio()
-    except OSError as exc:
-        log(f"audio playback failed: {exc}")
-        return None
-    try:
-        stream = pya.open(format=pyaudio.paInt16, channels=1,
-                          rate=SAMPLE_RATE, output=True)
-    except OSError as exc:
-        pya.terminate()
-        log(f"audio playback failed: {exc}")
-        return None
-    return pya, stream
-
-
-def stream_samples(stream, samples: np.ndarray, chunk: int = 2048) -> None:
-    """Write mono float samples to an open PyAudio stream in 16 bit
-    chunks; the blocking stream.write() paces the transfer."""
-    pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2")
-    for i in range(0, len(pcm), chunk):
-        stream.write(pcm[i:i + chunk].tobytes())
-
-
-def play(samples: np.ndarray, log=print) -> None:
-    """Play a mono float buffer through PyAudio (blocking, 16 bit)."""
-    device = open_output_stream(log)
-    if device is None:
-        return
-    pya, stream = device
-    try:
-        log(f"playing {len(samples) / SAMPLE_RATE:.1f} s ...")
-        stream_samples(stream, samples)
-    finally:
-        stream.stop_stream()
-        stream.close()
-        pya.terminate()
-
-
 # ----------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------
@@ -779,10 +720,9 @@ def build_program(dexed: Dexed, engine: str | None, only: str | None) -> list:
 
     Every entry is a callable returning (title, audio); calling it
     performs the section's synth setup and renders the audio. The
-    sections are deliberately NOT rendered here: the streaming mode
-    renders each section right before it plays, and the state changes
-    (engine switches, voice loads) must happen in program order -
-    which they do, because the renderers run one after another.
+    sections are deliberately NOT rendered here: render_demo() runs
+    them one after another, so the state changes (engine switches,
+    voice loads) happen in program order.
     """
     program = []
 
@@ -866,53 +806,6 @@ def render_demo(engine: str | None = None, section: str | None = None,
     return audio
 
 
-def stream_demo(engine: str | None = None, section: str | None = None,
-                dexed: Dexed | None = None, bank: Path | str | None = None,
-                log=print) -> None:
-    """Stream the demo program to the audio output while it renders.
-
-    Instead of rendering everything into a buffer first, every section
-    is rendered right before it plays: the section audio is normalized
-    to PEAK_TARGET on its own and handed to PyAudio in chunks whose
-    blocking writes pace the program to real time. No WAV file is
-    written.
-    """
-    if dexed is None:
-        dexed = Dexed(max_notes=16, sample_rate=SAMPLE_RATE)
-    log(f"Synth_Dexed demo  ({dexed.sample_rate} Hz, {dexed.get_max_notes()} voices)")
-
-    if bank is not None:
-        get_bank(dexed, bank)  # read and MIDI-validate the bank up front
-
-    device = open_output_stream(log)
-    if device is None:
-        return
-    pya, out = device
-
-    program = build_program(dexed, engine, section)
-    gap = np.zeros(sec(SECTION_GAP), dtype=np.float32)
-
-    try:
-        total = 0
-        log()
-        for run in program:
-            title, audio = run()
-            peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
-            gain = (PEAK_TARGET / peak) if peak > 0 else 1.0
-            log(f"  {title:<40} {len(audio) / SAMPLE_RATE:6.2f} s  "
-                f"peak {dbfs(audio):+6.1f} dBFS  x{gain:.2f}")
-            stream_samples(out, audio * gain)
-            stream_samples(out, gap)
-            total += len(audio) + len(gap)
-        log(f"\nstreamed {total / SAMPLE_RATE:.1f} s to the audio device")
-    except KeyboardInterrupt:
-        log("\nstreaming stopped")
-    finally:
-        out.stop_stream()
-        out.close()
-        pya.terminate()
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Synth_Dexed demo: renders a short program to a WAV file")
@@ -923,10 +816,6 @@ def main() -> None:
                               help="write the WAV to stdout instead of a file "
                                    "(for piping, e.g. into aplay or ffplay; "
                                    "progress messages go to stderr)")
-    output_group.add_argument("--play", action="store_true",
-                              help="stream the program to the default audio "
-                                   "device while it renders (PyAudio, no WAV "
-                                   "file is written)")
     parser.add_argument("--no-save", action="store_true",
                         help="do not write the WAV file (render only)")
     parser.add_argument("--engine", choices=[name for name, _ in ENGINES],
@@ -944,11 +833,6 @@ def main() -> None:
             print(msg, file=sys.stderr)
         else:
             print(msg)
-
-    if args.play:
-        stream_demo(engine=args.engine, section=args.section,
-                    bank=args.bank, log=log)
-        return
 
     audio = render_demo(engine=args.engine, section=args.section,
                         bank=args.bank, log=log)

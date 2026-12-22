@@ -94,6 +94,18 @@ class Dexed:
         """Return current voice data as a 156-byte numpy array."""
         return self._synth.get_voice_data()
 
+    def get_voice_sysex(self) -> bytes:
+        """Build a complete DX7 1-voice bulk dump message (VCED, 163 bytes)
+        of the current voice.
+
+        This is the answer to a dump request (``F0 43 2n 00 F7``, see
+        :meth:`process_midi` / ``get_last_sysex_status() == 500``); the
+        device number echoes the last received dump request. The returned
+        bytes can be fed into :meth:`process_midi` of another instance to
+        load the voice there.
+        """
+        return bytes(self._synth.get_voice_sysex())
+
     # ------------------------------------------------------------------
     # Note playing
     # ------------------------------------------------------------------

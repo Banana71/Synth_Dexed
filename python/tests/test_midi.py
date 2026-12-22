@@ -13,17 +13,19 @@ Covered:
   foot, aftertouch, portamento time / on-off
 - pitch bend through the MIDI parser (pitch measured via FFT peak)
 - channel filter (omni vs. fixed channel)
-- SysEx: parameter change, 1 voice bulk load (checksum ok, broken,
-  chunked delivery), bank bulk validation, foreign vendor, oversized
-  message, aborted message
+- SysEx: parameter change (voice and function parameters), 1 voice bulk
+  load as real VCED dump (checksum ok, broken, chunked delivery),
+  dump request with 1-voice dump answer (round trip), bank bulk
+  validation, foreign vendor, oversized message, aborted message,
+  DX7II-only formats (ACED/AMEM/PMEM) rejected
 """
 
 from pathlib import Path
 
 import numpy as np
 import pytest
-
 from synth_dexed import Dexed
+from synth_dexed.demo import unpack_voice
 
 SR = 44100
 CHUNK = 128
@@ -58,12 +60,14 @@ def syx_checksum(data):
 
 
 def voice_dump(packed_voice):
-    """Wrap a 155-byte packed voice (128 voice bytes + 27 function
-    bytes) into a 163-byte DX7 1-voice bulk dump. The byte count 155 is
-    transmitted as a 7-bit MSB/LSB pair (0x01 0x1B), like the hardware
-    does."""
+    """Build a 163-byte DX7 1-voice bulk dump (VCED) message from a
+    128-byte packed bank voice: the voice is unpacked into the 155-byte
+    VCED data block first, like the hardware transmits its edit buffer.
+    The byte count 155 is transmitted as a 7-bit MSB/LSB pair
+    (0x01 0x1B), the checksum covers the 155 data bytes."""
+    voice = unpack_voice(packed_voice)
     header = bytes([0xF0, 0x43, 0x00, 0x00, 0x01, 0x1B])
-    return header + bytes(packed_voice) + bytes([syx_checksum(packed_voice), 0xF7])
+    return header + voice + bytes([syx_checksum(voice), 0xF7])
 
 
 # ---------------------------------------------------------------------
@@ -271,17 +275,19 @@ def test_pitch_bend_through_midi(synth):
 # ---------------------------------------------------------------------
 
 def test_sysex_voice_bulk_load(synth, bank_data):
-    packed = bank_data[6:6 + 128] + bytes(27)  # voice 0, zero-padded
+    packed = bank_data[6:6 + 128]  # voice 0
     synth.process_midi(voice_dump(packed))
 
     assert synth.get_last_sysex_status() == 100
     voice = bytes(synth.get_voice_data())
     assert voice[145:155] == packed[118:128]  # patch name carried over
+    # the unpacked VCED block arrived 1:1 in the engine's voice data
+    assert voice[0:155] == unpack_voice(packed)
 
 
 def test_sysex_voice_bulk_checksum_error_keeps_voice(synth, bank_data):
     before = bytes(synth.get_voice_data())
-    packed = bank_data[6:6 + 128] + bytes(27)
+    packed = bank_data[6:6 + 128]
     dump = bytearray(voice_dump(packed))
     dump[-2] ^= 0x01  # corrupt the checksum
 
@@ -291,19 +297,122 @@ def test_sysex_voice_bulk_checksum_error_keeps_voice(synth, bank_data):
 
 
 def test_sysex_parameter_change(synth):
-    # F0 43 <sub> <group|addr-high> <addr-low> <value> F7: address 134
+    # F0 43 1n <group|addr-high> <addr-low> <value> F7: address 134
     # (128 + 6) is the algorithm (DEXED_VOICE_OFFSET + DEXED_ALGORITHM)
-    synth.process_midi(bytes([0xF0, 0x43, 0x00, 0x01, 0x06, 12, 0xF7]))
+    synth.process_midi(bytes([0xF0, 0x43, 0x10, 0x01, 0x06, 12, 0xF7]))
     assert synth.get_last_sysex_status() == 300 + 134
     assert synth.get_voice_data()[134] == 12
+
+
+def test_sysex_parameter_change_needs_substatus(synth):
+    # the same 7-byte message with sub-status 0 (bulk) is malformed:
+    # a bulk message of this length is no valid VCED dump
+    synth.process_midi(bytes([0xF0, 0x43, 0x00, 0x01, 0x06, 12, 0xF7]))
+    assert synth.get_last_sysex_status() == -3
+    assert synth.get_voice_data()[134] != 12
 
 
 def test_sysex_parameter_change_clamps_address(synth):
     # address 255 must be clamped into the 156-byte voice data instead
     # of writing past it
-    synth.process_midi(bytes([0xF0, 0x43, 0x00, 0x01, 0x7F, 99, 0xF7]))
+    synth.process_midi(bytes([0xF0, 0x43, 0x10, 0x01, 0x7F, 99, 0xF7]))
     assert synth.get_last_sysex_status() == 300 + 255
     assert synth.get_voice_data()[155] == 99  # clamped to the last element
+
+
+def test_sysex_function_parameter_change(synth):
+    # group 2 carries the 14 function parameters (64..77); the status is
+    # the parameter number itself. The parameter number sits in the 4th
+    # data byte, the group byte 0x08 encodes group 2 with no address high
+    # bits
+    synth.process_midi(bytes([0xF0, 0x43, 0x10, 0x08, 0x41, 5, 0xF7]))
+    assert synth.get_last_sysex_status() == 65  # pitch bend range
+    assert synth.get_pitchbend_range() == 5
+
+    synth.process_midi(bytes([0xF0, 0x43, 0x10, 0x08, 0x45, 42, 0xF7]))
+    assert synth.get_last_sysex_status() == 69  # portamento time
+    assert synth.get_portamento_time() == 42
+
+    synth.process_midi(bytes([0xF0, 0x43, 0x10, 0x08, 0x42, 60, 0xF7]))
+    assert synth.get_last_sysex_status() == 66  # pitch bend step
+    assert synth.get_pitchbend_step() == 12  # 60 clamps to the max
+
+    synth.process_midi(bytes([0xF0, 0x43, 0x10, 0x08, 0x40, 30, 0xF7]))
+    assert synth.get_last_sysex_status() == 64  # master tune
+    assert synth.get_master_tune() == -20  # 50 = center
+
+
+def test_sysex_function_parameter_change_unknown(synth):
+    # function parameter numbers outside 64..77 are rejected
+    synth.process_midi(bytes([0xF0, 0x43, 0x10, 0x08, 0x00, 99, 0xF7]))
+    assert synth.get_last_sysex_status() == -4
+
+
+def test_sysex_dump_request(synth, bank_data):
+    # load voice 7, then request it back the way an editor would
+    packed = bank_data[6 + 7 * 128:6 + 8 * 128]
+    synth.process_midi(voice_dump(packed))
+    assert synth.get_last_sysex_status() == 100
+
+    assert synth.process_midi(bytes([0xF0, 0x43, 0x2D, 0x00, 0xF7])) == 1
+    assert synth.get_last_sysex_status() == 500
+
+    # the answer is a complete VCED dump on the requesting device number
+    answer = synth.get_voice_sysex()
+    assert len(answer) == 163
+    assert answer[0] == 0xF0 and answer[1] == 0x43
+    assert answer[2] == 0x0D  # bulk dump, device 13 (0x2D request)
+    assert answer[3] == 0x00 and answer[4] == 0x01 and answer[5] == 0x1B
+    assert answer[-1] == 0xF7
+    assert answer[-2] == syx_checksum(answer[6:161])
+
+    # round trip: the dump of another instance loads the same voice
+    other = Dexed(16, SR)
+    other.process_midi(answer)
+    assert other.get_last_sysex_status() == 100
+    assert bytes(other.get_voice_data()) == bytes(synth.get_voice_data())
+
+
+def test_sysex_dump_request_unsupported_format(synth):
+    # only the 1-voice (VCED, format 0x00) request is answered
+    synth.process_midi(bytes([0xF0, 0x43, 0x20, 0x09, 0xF7]))
+    assert synth.get_last_sysex_status() == -14  # 32-voice bank request
+
+    synth.process_midi(bytes([0xF0, 0x43, 0x20, 0x05, 0xF7]))
+    assert synth.get_last_sysex_status() == -13  # ACED is DX7II-only
+
+    # a 5-byte message with a bulk sub-status is not a dump request
+    synth.process_midi(bytes([0xF0, 0x43, 0x00, 0x00, 0xF7]))
+    assert synth.get_last_sysex_status() == -11
+
+
+def test_sysex_dx7ii_formats_rejected(synth):
+    before = bytes(synth.get_voice_data())
+
+    # ACED (DX7II additional voice data, 73 bytes)
+    aced = bytes([0xF0, 0x43, 0x00, 0x05, 0x00, 0x49]) + bytes(73)
+    aced = aced[:-1] + bytes([syx_checksum(aced[6:-1]), 0xF7])
+    synth.process_midi(aced)
+    assert synth.get_last_sysex_status() == -13
+
+    # AMEM (DX7II packed additional voices, 1120 bytes)
+    amem = bytes([0xF0, 0x43, 0x00, 0x06, 0x08, 0x60]) + bytes(1120)
+    amem = amem[:-1] + bytes([syx_checksum(amem[6:-1]), 0xF7])
+    synth.process_midi(amem)
+    assert synth.get_last_sysex_status() == -13
+
+    # PMEM (DX7II performances, 1632 bytes + classification name)
+    pmem = (bytes([0xF0, 0x43, 0x00, 0x7E, 0x0C, 0x6A])
+            + b"LM  8973PM" + bytes(1632))
+    pmem = pmem[:-1] + bytes([syx_checksum(pmem[6:-1]), 0xF7])
+    synth.process_midi(pmem)
+    assert synth.get_last_sysex_status() == -13
+
+    # the DX7II performance parameter change (format 0x19) as well
+    synth.process_midi(bytes([0xF0, 0x43, 0x10, 0x19, 0x4D, 0x00, 0x00, 0xF7]))
+    assert synth.get_last_sysex_status() == -13
+
+    assert bytes(synth.get_voice_data()) == before
 
 
 def test_sysex_bank_bulk_validated(synth, bank_data):
@@ -317,7 +426,7 @@ def test_sysex_bank_bulk_validated(synth, bank_data):
 
 
 def test_sysex_arriving_in_chunks(synth, bank_data):
-    packed = bank_data[6:6 + 128] + bytes(27)
+    packed = bank_data[6:6 + 128]
     dump = voice_dump(packed)
     messages = 0
     for i in range(0, len(dump), 7):

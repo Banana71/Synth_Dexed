@@ -278,6 +278,14 @@ public:
     uint8_t get_midi_channel() { return dexed_.getMidiChannel(); }
     int16_t get_last_sysex_status() { return dexed_.getLastSysexStatus(); }
 
+    py::bytes get_voice_sysex() {
+        uint8_t buffer[DEXED_MIDI_SYSEX_VOICE_DUMP];
+        int16_t len = dexed_.getVoiceSysex(buffer, sizeof(buffer));
+        if (len < 0)
+            throw std::runtime_error("building the voice sysex dump failed");
+        return py::bytes(reinterpret_cast<const char*>(buffer), len);
+    }
+
 private:
     DexedPublic dexed_;
     uint32_t sample_rate_;
@@ -458,8 +466,17 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("get_last_sysex_status", &PyDexed::get_last_sysex_status,
              "Status of the last SysEx completed by process_midi: same "
              "codes as checkSystemExclusive (100 voice loaded, 200 bank "
-             "validated, 300..455 parameter change, negative = error) "
+             "validated, 300..455 voice parameter change, 64..77 function "
+             "parameter change, 500 dump request, negative = error) "
              "plus -12 = message longer than the internal buffer")
+        .def("get_voice_sysex", &PyDexed::get_voice_sysex,
+             "Build a complete DX7 1-voice bulk dump message (VCED, 163 "
+             "bytes: F0 43 0n 00 01 1B <155 bytes> <cs> F7) of the "
+             "current voice. The device number n echoes the last "
+             "received dump request (0 if none). Feed the result back "
+             "into process_midi() of another instance to load it, or "
+             "send it over MIDI as the answer to a dump request "
+             "(F0 43 2n 00 F7, see get_last_sysex_status() == 500)")
         ;
 
     // Engine type constants

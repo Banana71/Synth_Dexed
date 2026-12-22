@@ -6,6 +6,15 @@ an audio shield. Dexed is heavily based on
 https://github.com/google/music-synthesizer-for-android .
 Synth_Dexed is SYSEX compatible with a famous 6-OP FM synth and is used in MicroDexed (https://codeberg.org/dcoredump/MicroDexed).
 
+The central MIDI dispatcher `processMidi()` (feed raw MIDI bytes) understands
+Note On/Off, Control Change, Channel Aftertouch, Pitch Bend and the original
+DX7 SysEx formats: 1-voice bulk dump (VCED, 163 bytes, loaded immediately),
+32-voice bank dump (4104 bytes, checksum-validated), parameter change
+(F0 43 1n gg pp vv F7, voice parameters 0-155 and function parameters 64-77)
+and the 1-voice dump request (F0 43 2n 00 F7, answer with `getVoiceSysex()`,
+see `getLastSysexStatus()`). DX7II-only formats (ACED/AMEM/PMEM) are
+rejected.
+
 ## License
 MicroDexed is licensed on the GPL v3. The msfa component (acronym for music synthesizer for android, see https://github.com/google/music-synthesizer-for-android) stays on the Apache 2.0 license to able to collaborate between projects.
 
@@ -48,8 +57,7 @@ playback:
 
     cd python
     pip install -e .[dev]
-    python -m synth_dexed.demo            # renders demo.wav (~60 s)
-    python -m synth_dexed.demo --play    # play it, too
+    python -m synth_dexed.demo            # renders demo.wav (~195 s)
 
 See `python/synth_dexed/demo.py` for a tour of the API.
 
@@ -78,6 +86,7 @@ See `python/synth_dexed/demo.py` for a tour of the API.
     uint8_t getVoiceDataElement(uint8_t address);
     void loadInitVoice(void);
     void loadVoiceParameters(uint8_t* data);
+    int16_t getVoiceSysex(uint8_t* buffer, uint16_t size);  // 163-byte VCED dump of the current voice
     uint8_t getNumNotesPlaying(void);
     uint32_t getXRun(void);
     uint16_t getRenderTimeMax(void);
