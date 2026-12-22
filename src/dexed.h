@@ -311,6 +311,16 @@ class Dexed
     int16_t getBankSysex(const uint8_t* voices, uint16_t count,
                          uint8_t* buffer, uint16_t size);
 
+    // Extract one 128-byte packed voice (VMEM format) from a DX7 bank
+    // bulk dump. dump is either the complete 4104-byte message (then it
+    // is header- and checksum-validated first) or the bare 4096-byte
+    // payload (as returned by getBankDump(), no checksum available
+    // there). index is 0..31. Returns 128 on success, -1 on invalid
+    // arguments (size, index) or -2 when the full message fails the
+    // header/checksum validation. No synth state is used or changed.
+    static int16_t getBankVoice(const uint8_t* dump, uint16_t size,
+                                uint8_t index, uint8_t* packed_voice);
+
     // A received bank bulk dump (status 200): hasBankDump() tells
     // whether the last completed SysEx was one, getBankDump() copies
     // the 4096 packed voice bytes out (e.g. to write them to SD or

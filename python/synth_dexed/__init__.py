@@ -163,6 +163,17 @@ class Dexed:
         dump (e.g. to write them to disk) and clear the flag."""
         return bytes(self._synth.get_bank_dump())
 
+    def get_bank_voice(self, dump: bytes, index: int) -> bytes:
+        """Extract one 128-byte packed voice (``index`` 0..31) from a
+        DX7 bank bulk dump.
+
+        *dump* is the complete 4104-byte message (then header and
+        checksum are validated first) or the bare 4096-byte payload as
+        returned by :meth:`get_bank_dump` (not verifiable). Pure data
+        extraction — no synth state is used or changed.
+        """
+        return bytes(self._synth.get_bank_voice(dump, index))
+
     def set_cc_mapping(self, control: int, cc: int) -> None:
         """Remap one entry of the :meth:`process_midi` control change
         dispatch table.

@@ -321,10 +321,28 @@ public:
     bool has_bank_dump() { return dexed_.hasBankDump(); }
 
     py::bytes get_bank_dump() {
-        uint8_t buffer[DEXED_MIDI_SYSEX_BANK_DUMP];
+        uint8_t buffer[DEXED_MIDI_SYSEX_BANK_PAYLOAD];
         int16_t len = dexed_.getBankDump(buffer, sizeof(buffer));
         if (len < 0)
             throw std::runtime_error("no bank dump pending");
+        return py::bytes(reinterpret_cast<const char*>(buffer), len);
+    }
+
+    py::bytes get_bank_voice(py::buffer dump, uint8_t index) {
+        py::buffer_info info = dump.request();
+        if (info.itemsize != sizeof(uint8_t))
+            throw std::runtime_error("dump must be a uint8 bytes-like buffer");
+        uint8_t buffer[128];
+        int16_t len = Dexed::getBankVoice(
+            static_cast<const uint8_t*>(info.ptr),
+            static_cast<uint16_t>(info.size), index, buffer);
+        if (len == -2)
+            throw std::runtime_error(
+                "not a valid DX7 bank bulk dump (header or checksum error)");
+        if (len < 0)
+            throw std::runtime_error(
+                "dump must be a 4104-byte bank message or a 4096-byte "
+                "payload, index must be 0..31");
         return py::bytes(reinterpret_cast<const char*>(buffer), len);
     }
 
@@ -537,6 +555,13 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("get_bank_dump", &PyDexed::get_bank_dump,
              "Return the 4096 packed voice bytes of a received bank bulk "
              "dump (e.g. to write them to disk) and clear the flag")
+        .def("get_bank_voice", &PyDexed::get_bank_voice, py::arg("dump"),
+             py::arg("index"),
+             "Extract one 128-byte packed voice (index 0..31) from a "
+             "DX7 bank bulk dump. dump is the complete 4104-byte message "
+             "(header and checksum validated first) or the bare 4096-byte "
+             "payload (as returned by get_bank_dump(), not verifiable). "
+             "Pure data extraction, no synth state used")
         .def("set_cc_mapping", &PyDexed::set_cc_mapping, py::arg("control"),
              py::arg("cc"),
              "Remap one entry of the process_midi() control change "

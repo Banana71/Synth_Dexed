@@ -372,6 +372,16 @@ A received bank dump is only validated (there is no bank memory in the
 engine); `hasBankDump()`/`getBankDump()` hand the payload to the
 application. The flag also clears when the next SysEx starts.
 
+To pick a single voice out of a bank dump without loading anything,
+`getBankVoice(dump, size, index, packed_voice)` extracts the 128-byte
+packed voice at `index` (0..31). `dump` is either the complete 4104-byte
+message (then header and checksum are validated first, returning -2 on
+mismatch) or the bare 4096-byte payload as returned by `getBankDump()`
+(not verifiable). Returns 128 on success, -1 on invalid arguments. The
+function is static and uses no synth state; the returned voice loads
+via a constructed VCED dump (`pack_voice_dump()` in Python) or is
+written to storage as-is.
+
 ### External storage
 
 `.syx` files are the canonical format — the file content is exactly
@@ -559,6 +569,7 @@ The `Dexed` wrapper (`python/synth_dexed/__init__.py`) wraps the raw
 | `get_bank_sysex(voices)` → bytes | Bank dump from an `(n, 156)` uint8 array (1..32 voices). |
 | `has_bank_dump()` → bool | Was the last completed SysEx a bank dump? |
 | `get_bank_dump()` → bytes | The 4096 packed bytes of a received bank dump; clears the flag. |
+| `get_bank_voice(dump, index)` → bytes | One 128-byte packed voice (index 0..31) out of a bank dump — the full 4104-byte message (validated) or the bare payload. |
 
 ### Demo helpers (`synth_dexed.demo`)
 

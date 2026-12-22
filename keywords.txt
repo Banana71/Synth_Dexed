@@ -60,6 +60,7 @@ getVoiceExtraSysex	KEYWORD2
 getBankSysex	KEYWORD2
 hasBankDump	KEYWORD2
 getBankDump	KEYWORD2
+getBankVoice	KEYWORD2
 setCCMapping	KEYWORD2
 getCCMapping	KEYWORD2
 

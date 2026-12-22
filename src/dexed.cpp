@@ -1478,6 +1478,45 @@ int16_t Dexed::getBankDump(uint8_t* buffer, uint16_t size)
   return (DEXED_MIDI_SYSEX_BANK_PAYLOAD);
 }
 
+int16_t Dexed::getBankVoice(const uint8_t* dump, uint16_t size,
+                            uint8_t index, uint8_t* packed_voice)
+{
+  if ( dump == NULL || packed_voice == NULL || index > 31 )
+    return(-1);
+
+  uint16_t offset;
+
+  if ( size == DEXED_MIDI_SYSEX_BANK_DUMP )
+  {
+    // complete message: validate the header and the checksum before
+    // trusting any of its bytes
+    if ( dump[0] != 0xf0 || dump[1] != 0x43
+         || ((dump[2] & 0x70) >> 4) != 0
+         || (dump[3] & 0x7f) != 0x09
+         || ((dump[4] << 7) | dump[5]) != DEXED_MIDI_SYSEX_BANK_PAYLOAD
+         || dump[DEXED_MIDI_SYSEX_BANK_DUMP - 1] != 0xf7 )
+      return(-2);
+
+    uint8_t checksum = 0;
+    for (uint16_t i = 0; i < DEXED_MIDI_SYSEX_BANK_PAYLOAD; i++)
+      checksum -= dump[i + 6];
+    if ( (checksum & 0x7f) != dump[DEXED_MIDI_SYSEX_BANK_DUMP - 2] )
+      return(-2);
+
+    offset = 6;
+  }
+  else if ( size == DEXED_MIDI_SYSEX_BANK_PAYLOAD )
+  {
+    offset = 0; // bare payload (e.g. from getBankDump()): no checksum
+  }
+  else
+    return(-1);
+
+  memcpy(packed_voice, dump + offset + index * 128, 128);
+
+  return (128);
+}
+
 /*
  * processMidi() feeds a raw MIDI byte stream into the synth: Note On/Off
  * (including Note On with velocity 0), Control Change, Channel

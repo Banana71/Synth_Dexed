@@ -32,7 +32,7 @@ from synth_dexed import (
     CC_SUSTAIN,
     Dexed,
 )
-from synth_dexed.demo import unpack_voice
+from synth_dexed.demo import pack_voice_dump, unpack_voice
 
 SR = 44100
 CHUNK = 128
@@ -562,6 +562,37 @@ def test_pack_bank_dump_reproduces_the_original_bank(synth, bank_data):
     assert rebuilt == bank_data  # byte-identical to the TX81Z dump
     assert synth.process_midi(rebuilt) == 1
     assert synth.get_last_sysex_status() == 200
+
+
+def test_bank_voice_extraction(synth, bank_data):
+    # voice 7 of the real bank, extracted without loading anything
+    packed = synth.get_bank_voice(bank_data, 7)
+    assert len(packed) == 128
+    assert packed == bank_data[6 + 7 * 128:6 + 8 * 128]
+    assert bytes(packed[118:128]) == b"INIT VOICE"
+
+    # the bare payload form (no header/checksum available, trusted)
+    assert synth.get_bank_voice(bank_data[6:6 + 4096], 7) == packed
+
+    # the extracted voice loads through the dispatcher as usual
+    synth.process_midi(pack_voice_dump(packed))
+    assert synth.get_last_sysex_status() == 100
+    assert bytes(synth.get_voice_data()[145:155]) == b"INIT VOICE"
+
+
+def test_bank_voice_extraction_validates(synth, bank_data):
+    # a broken header or checksum is rejected (-2 -> RuntimeError)
+    for corrupt in (b"\xF0\x43\x00\x0A" + bank_data[4:],
+                    bank_data[:-1] + bytes([0xF0]),
+                    bytearray(bank_data[:4102]) + bytes([bank_data[4102] ^ 1, 0xF7])):
+        with pytest.raises(RuntimeError, match="bank bulk dump"):
+            synth.get_bank_voice(bytes(corrupt), 0)
+
+    # wrong size / index out of range
+    with pytest.raises(RuntimeError, match="4104-byte"):
+        synth.get_bank_voice(bank_data[:100], 0)
+    with pytest.raises(RuntimeError, match="0..31"):
+        synth.get_bank_voice(bank_data, 32)
 
 
 # ---------------------------------------------------------------------

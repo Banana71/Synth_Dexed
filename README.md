@@ -153,6 +153,7 @@ the VCED of the current voice, exactly like the original):
     int16_t getBankSysex(const uint8_t* voices, uint16_t count, uint8_t* buffer, uint16_t size);  // 4104-byte bank dump
     bool hasBankDump(void);
     int16_t getBankDump(uint8_t* buffer, uint16_t size);  // 4096 packed bytes of a received bank
+    static int16_t getBankVoice(const uint8_t* dump, uint16_t size, uint8_t index, uint8_t* packed_voice);  // one 128-byte voice out of a bank dump
     void setCCMapping(uint8_t control, uint8_t cc);  // remap processMidi() CCs (CC_* enum, 0 = unmapped)
     uint8_t getCCMapping(uint8_t control);
     uint8_t getNumNotesPlaying(void);
