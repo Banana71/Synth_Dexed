@@ -1,5 +1,7 @@
 # Synth_Dexed — Agent Notes
 
+Full API reference: **`docs/API.md`** (English, C++ + Python).
+
 ## What this is
 Arduino/Teensy library: a port of the Dexed FM synthesizer sound engine for Teensy 3.5/3.6/4.x with audio shield. No standard build system — compiled via Arduino IDE or PlatformIO.
 
@@ -105,9 +107,10 @@ The compressor is disabled by default in Teensy builds (whole class is `#ifndef 
 - Channel filter: `setMidiChannel(0)` = omni (default), 1..16 = fixed channel; `getMidiChannel()`. Applies to channel voice messages only; SysEx device numbers are not filtered (any device is accepted).
 - SysEx (original DX7 only, no DX7II): complete messages run through `checkSystemExclusive()`.
   - **1-voice bulk dump / VCED (163 bytes)**: `F0 43 0n 00 01 1B <155 unpacked voice bytes> <cs> F7`. Checksum-validated and loaded immediately (`loadVoiceParameters(sysex + 6)`); the operator enable byte (`data[155]`) is not part of VCED and survives voice loads. Status 100.
-  - **32-voice bank dump (4104 bytes)**: `F0 43 0n 09 20 00 <4096> <cs> F7` — only checksum-validated (there is no bank memory). Status 200.
+  - **32-voice bank dump (4104 bytes)**: `F0 43 0n 09 20 00 <4096> <cs> F7` — checksum-validated (status 200); there is no bank memory, but the validated payload is available for the sketch via `hasBankDump()` / `getBankDump(buf, size)` (copies the 4096 packed voice bytes, e.g. to write them to SD or EEPROM; the flag clears on read or when the next SysEx starts). `getBankSysex(voices, count, buf, size)` builds such a message from 1..32 unpacked 156-byte voices (`DEXED_MIDI_SYSEX_BANK_DUMP` buffer size); Python has `get_bank_sysex()` / `get_bank_dump()` and the demo helper `pack_bank_dump(packed_voices)` for 128-byte packed voices.
   - **Parameter change (7 bytes)**: `F0 43 1n gg pp vv F7` (no checksum). Group byte `gg`: bits 6-2 = group (0 = voice, 2 = function), bits 1-0 = high bits of the parameter number. Voice parameters 0-155 are written into the VCED-layout voice data (status 300+param); function parameters 64-77 are applied to the controllers (status = param number): 64 master tune (50 = center), 65/66 PB range/step, 67-69 portamento mode/glissando/time, 70/71 mod wheel range/assign, 72/73 foot, 74/75 breath, 76/77 aftertouch (assign bits: 1 pitch, 2 amp, 4 EG bias).
   - **Dump request (5 bytes)**: `F0 43 2n 00 F7` asks for the 1-voice (VCED) dump; status 500 and the requester's device number is remembered. The engine has no MIDI out: answer from the sketch with `getVoiceSysex(buf, sizeof(buf))` (returns 163, the complete message `F0 43 0n 00 01 1B <155 bytes> <cs> F7`, device n echoes the request) and send the bytes yourself. Requests for other formats are rejected (-14).
+  - **SDEX voice extension (11 bytes)**: `F0 43 0n 7D 00 03 <version> <op_enable> <rsvd> <cs> F7` — private format `0x7d` (a real DX7 ignores unknown formats silently). Carries the operator enable byte that does not fit into the 155 byte VCED layout; applied immediately (status 600) and survives later VCED loads. Unknown version/length → -15 (no parameter touched), checksum error → -16. Build one with `getVoiceExtraSysex(buf, size)` (buffer `DEXED_MIDI_SYSEX_VOICE_EXTRA`) and send it right after `getVoiceSysex()`. More parameters can be added by bumping `DEXED_SDEX_VERSION` — the 14 bit byte count allows growth, and old receivers reject unknown versions cleanly.
   - **DX7II-only formats** (ACED 0x05, AMEM 0x06, performance 0x19, PMEM 0x7E) are rejected with status -13.
   - Status via `getLastSysexStatus()`: the checkSystemExclusive codes, plus -12 = message longer than `DEXED_MIDI_SYSEX_MAX` (discarded). The buffer size is `DEXED_MIDI_SYSEX_MAX` (default 4104; define before including dexed.h, e.g. 163, to trade bank dumps for RAM). `DEXED_MIDI_SYSEX_VOICE_DUMP` (163) is the buffer size needed by `getVoiceSysex()`.
 - Program change and poly aftertouch are parsed but ignored (no bank storage).

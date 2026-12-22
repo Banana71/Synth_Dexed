@@ -62,7 +62,9 @@ playback:
     pip install -e .[dev]
     python -m synth_dexed.demo            # renders demo.wav (~195 s)
 
-See `python/synth_dexed/demo.py` for a tour of the API.
+See `python/synth_dexed/demo.py` for a tour of the API and
+[docs/API.md](docs/API.md) for the full API reference (C++ and
+Python).
 
 ## MIDI control changes
 
@@ -107,6 +109,13 @@ the VCED of the current voice, exactly like the original):
 - **Filter cutoff and resonance via CC 74 / 71**: the DX7 has no
   filter at all; here the integer Q24 lowpass (`PluginFx`) can be
   swept from a controller.
+- **SDEX extension blocks** (private format 0x7d): versioned, so
+  Synth_Dexed-specific data (currently the operator enable byte) can
+  ride along VCED dumps — a real DX7 ignores them, and future
+  parameters just bump the version.
+- **Bank dumps both ways**: validated bank payloads are exposed to the
+  sketch (`getBankDump()`, e.g. for SD/EEPROM storage) and banks can
+  be generated from voices (`getBankSysex()`).
 - **Three switchable FM engines** (MSFA / MKI / OPL) instead of one.
 - **TX81Z operator waveforms** (the eight OPZ shapes plus user
   uploaded custom tables): the DX7 operator is sine only.
@@ -140,6 +149,10 @@ the VCED of the current voice, exactly like the original):
     void loadInitVoice(void);
     void loadVoiceParameters(uint8_t* data);
     int16_t getVoiceSysex(uint8_t* buffer, uint16_t size);  // 163-byte VCED dump of the current voice
+    int16_t getVoiceExtraSysex(uint8_t* buffer, uint16_t size);  // 11-byte SDEX block (op enable)
+    int16_t getBankSysex(const uint8_t* voices, uint16_t count, uint8_t* buffer, uint16_t size);  // 4104-byte bank dump
+    bool hasBankDump(void);
+    int16_t getBankDump(uint8_t* buffer, uint16_t size);  // 4096 packed bytes of a received bank
     void setCCMapping(uint8_t control, uint8_t cc);  // remap processMidi() CCs (CC_* enum, 0 = unmapped)
     uint8_t getCCMapping(uint8_t control);
     uint8_t getNumNotesPlaying(void);
