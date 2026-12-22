@@ -61,6 +61,37 @@ playback:
 
 See `python/synth_dexed/demo.py` for a tour of the API.
 
+## MIDI control changes
+
+`processMidi()` routes incoming control changes through a remappable
+dispatch table. Defaults (the numbers the engine has always used, plus
+the MIDI standard "sound controller" numbers for the filter):
+
+| CC | Control (`CC_*` enum) | Function |
+|----|-----------------------|----------|
+| 1 | `CC_MOD_WHEEL` | mod wheel |
+| 2 | `CC_BREATH` | breath controller |
+| 4 | `CC_FOOT` | foot controller |
+| 5 | `CC_PORTAMENTO_TIME` | portamento time (0 = off) |
+| 64 | `CC_SUSTAIN` | sustain pedal (>= 64 = on) |
+| 65 | `CC_PORTAMENTO_MODE` | portamento on/off |
+| 66 | `CC_SOSTENUTO` | sostenuto pedal |
+| 74 | `CC_FILTER_CUTOFF` | Q24 lowpass cutoff (0 = closed .. 127 = open) |
+| 71 | `CC_FILTER_RESONANCE` | Q24 lowpass resonance |
+| 120 | `CC_ALL_SOUND_OFF` | all sound off (panic) |
+| 121 | `CC_RESET_ALL_CONTROLLERS` | reset all controllers |
+| 123 | `CC_ALL_NOTES_OFF` | all notes off |
+
+The table is remappable at runtime, e.g. in Arduino:
+
+    dexed.setCCMapping(CC_SUSTAIN, 21);   // sustain now on CC 21
+    dexed.getCCMapping(CC_SUSTAIN);       // -> 21
+
+`cc = 0` unmaps a control; a CC number already used by another control
+is taken away from it, so every CC routes to at most one control. In
+Python the same API exists as `set_cc_mapping()` / `get_cc_mapping()`
+(with the `CC_*` constants exported from the `synth_dexed` package).
+
 ## API
 
     AudioSynthDexed(uint8_t max_notes, uint16_t sample_rate);
@@ -87,6 +118,8 @@ See `python/synth_dexed/demo.py` for a tour of the API.
     void loadInitVoice(void);
     void loadVoiceParameters(uint8_t* data);
     int16_t getVoiceSysex(uint8_t* buffer, uint16_t size);  // 163-byte VCED dump of the current voice
+    void setCCMapping(uint8_t control, uint8_t cc);  // remap processMidi() CCs (CC_* enum, 0 = unmapped)
+    uint8_t getCCMapping(uint8_t control);
     uint8_t getNumNotesPlaying(void);
     uint32_t getXRun(void);
     uint16_t getRenderTimeMax(void);

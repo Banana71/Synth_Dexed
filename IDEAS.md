@@ -1,3 +1,1 @@
-- Simple midi engine functon as entry point (accepts MIDI data, with mapping of precreated CCs)
 - MIDI CC matrix (with external sources and/or perhaps with own LFOs as source?)
-- Check MIDI engine against https://github.com/probonopd/dx-specs.git. Support should be implemented for VCED (0x00), Parameter Change (0x1n) and Dump Request (0x2n) for format 0x00

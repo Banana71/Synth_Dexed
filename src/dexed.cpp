@@ -119,6 +119,21 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
 
   midi_channel = 0;
   sysex_dump_device = 0;
+  // default CC map: the numbers the engine has always used, plus the
+  // filter on the standard "sound controller" numbers (74 cutoff, 71
+  // resonance)
+  cc_map[CC_MOD_WHEEL] = 1;
+  cc_map[CC_BREATH] = 2;
+  cc_map[CC_FOOT] = 4;
+  cc_map[CC_PORTAMENTO_TIME] = 5;
+  cc_map[CC_SUSTAIN] = 64;
+  cc_map[CC_PORTAMENTO_MODE] = 65;
+  cc_map[CC_SOSTENUTO] = 66;
+  cc_map[CC_FILTER_CUTOFF] = 74;
+  cc_map[CC_FILTER_RESONANCE] = 71;
+  cc_map[CC_ALL_SOUND_OFF] = 120;
+  cc_map[CC_RESET_ALL_CONTROLLERS] = 121;
+  cc_map[CC_ALL_NOTES_OFF] = 123;
   midi_running_status = 0;
   midi_data_len = 0;
   midi_data_expected = 0;
@@ -1414,6 +1429,32 @@ uint8_t Dexed::getMidiChannel(void)
   return (midi_channel);
 }
 
+void Dexed::setCCMapping(uint8_t control, uint8_t cc)
+{
+  if (control >= MIDI_CC_MAP_SIZE)
+    return;
+
+  // a CC can only be mapped once: drop it from whichever control held it
+  // before (the default map itself is conflict-free)
+  if (cc != 0)
+  {
+    for (uint8_t i = 0; i < MIDI_CC_MAP_SIZE; i++)
+    {
+      if (i != control && cc_map[i] == cc)
+        cc_map[i] = 0;
+    }
+  }
+  cc_map[control] = cc;
+}
+
+uint8_t Dexed::getCCMapping(uint8_t control)
+{
+  if (control >= MIDI_CC_MAP_SIZE)
+    return (0);
+
+  return (cc_map[control]);
+}
+
 int16_t Dexed::getLastSysexStatus(void)
 {
   return (midi_sysex_status);
@@ -1537,54 +1578,68 @@ void Dexed::processMidiMessage(uint8_t status, uint8_t data1, uint8_t data2)
 
 void Dexed::processMidiControlChange(uint8_t cc, uint8_t value)
 {
-  switch (cc)
+  // resolve the incoming CC through the remappable dispatch table
+  for (uint8_t control = 0; control < MIDI_CC_MAP_SIZE; control++)
   {
-    case 1: // modulation wheel
-      setModWheel(value);
-      ControllersRefresh();
-      break;
+    if (cc_map[control] != cc)
+      continue;
 
-    case 2: // breath controller
-      setBreathController(value);
-      ControllersRefresh();
-      break;
+    switch (control)
+    {
+      case CC_MOD_WHEEL: // modulation wheel
+        setModWheel(value);
+        ControllersRefresh();
+        break;
 
-    case 4: // foot controller
-      setFootController(value);
-      ControllersRefresh();
-      break;
+      case CC_BREATH: // breath controller
+        setBreathController(value);
+        ControllersRefresh();
+        break;
 
-    case 5: // portamento time (0 = portamento off)
-      setPortamentoTime(value);
-      break;
+      case CC_FOOT: // foot controller
+        setFootController(value);
+        ControllersRefresh();
+        break;
 
-    case 64: // sustain pedal
-      setSustain(value >= 64);
-      break;
+      case CC_PORTAMENTO_TIME: // portamento time (0 = portamento off)
+        setPortamentoTime(value);
+        break;
 
-    case 65: // portamento on/off
-      setPortamentoMode(value >= 64);
-      break;
+      case CC_SUSTAIN: // sustain pedal
+        setSustain(value >= 64);
+        break;
 
-    case 66: // sostenuto pedal
-      setSostenuto(value >= 64);
-      break;
+      case CC_PORTAMENTO_MODE: // portamento on/off
+        setPortamentoMode(value >= 64);
+        break;
 
-    case 120: // all sound off
-      panic();
-      break;
+      case CC_SOSTENUTO: // sostenuto pedal
+        setSostenuto(value >= 64);
+        break;
 
-    case 121: // reset all controllers
-      resetControllers();
-      break;
+      case CC_FILTER_CUTOFF: // Q24 lowpass cutoff (0 = closed .. 127 = open)
+        setFilterCutoff(value / 127.0);
+        break;
 
-    case 123: // all notes off
-      notesOff();
-      break;
+      case CC_FILTER_RESONANCE: // Q24 lowpass resonance (0..1)
+        setFilterResonance(value / 127.0);
+        break;
 
-    default: // unsupported controller
-      break;
+      case CC_ALL_SOUND_OFF: // all sound off
+        panic();
+        break;
+
+      case CC_RESET_ALL_CONTROLLERS: // reset all controllers
+        resetControllers();
+        break;
+
+      case CC_ALL_NOTES_OFF: // all notes off
+        notesOff();
+        break;
+    }
+    return;
   }
+  // default: unmapped/unsupported controller
 }
 
 void Dexed::processMidiSysexEnd(void)

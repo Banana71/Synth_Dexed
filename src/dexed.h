@@ -51,6 +51,25 @@
 
 #define NUM_VOICE_PARAMETERS 156
 
+// Control numbers of processMidi()'s dispatch table, indexed by
+// CC_MOD_WHEEL .. CC_FILTER_RESONANCE (see setCCMapping()). The map
+// can be remapped at runtime; 0 = unmapped.
+enum DexedCCControls {
+  CC_MOD_WHEEL = 0,
+  CC_BREATH,
+  CC_FOOT,
+  CC_PORTAMENTO_TIME,
+  CC_SUSTAIN,
+  CC_PORTAMENTO_MODE,
+  CC_SOSTENUTO,
+  CC_FILTER_CUTOFF,
+  CC_FILTER_RESONANCE,
+  CC_ALL_SOUND_OFF,
+  CC_RESET_ALL_CONTROLLERS,
+  CC_ALL_NOTES_OFF,
+  MIDI_CC_MAP_SIZE
+};
+
 // Complete DX7 1-voice bulk dump message (VCED): F0 43 0n 00 01 1B
 // <155 unpacked voice bytes> <checksum> F7. Buffer size needed for
 // getVoiceSysex().
@@ -394,6 +413,15 @@ class Dexed
     void setName(char name[11]);
     void getName(char buffer[11]);
 
+    // MIDI control change numbers used by processMidi(): remap them to
+    // free the standard numbers (e.g. for a DAW-style controller bank)
+    // or to route the Q24 lowpass filter to CCs. The filter cutoff
+    // follows the standard "sound controller" numbers (74/71); all
+    // other defaults are the numbers the engine has always used.
+    // 0 = unmapped (the control is ignored in processMidi).
+    void setCCMapping(uint8_t control, uint8_t cc);
+    uint8_t getCCMapping(uint8_t control);
+
     ProcessorVoice* voices;
 
   protected:
@@ -441,6 +469,7 @@ class Dexed
     // MIDI input parser state (processMidi), survives between calls so
     // the caller can feed arbitrary byte chunks
     uint8_t midi_channel;          // 0 = omni (all channels), 1..16 = channel
+    uint8_t cc_map[MIDI_CC_MAP_SIZE]; // control -> CC number, 0 = unmapped
     uint8_t sysex_dump_device;     // device number of the last dump request
     uint8_t midi_running_status;   // running status, 0 = none
     uint8_t midi_data[2];          // data bytes of the current message

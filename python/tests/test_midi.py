@@ -24,7 +24,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from synth_dexed import Dexed
+from synth_dexed import (
+    CC_ALL_NOTES_OFF,
+    CC_FILTER_CUTOFF,
+    CC_FILTER_RESONANCE,
+    CC_SOSTENUTO,
+    CC_SUSTAIN,
+    Dexed,
+)
 from synth_dexed.demo import unpack_voice
 
 SR = 44100
@@ -466,3 +473,92 @@ def test_channel_message_aborts_open_sysex(synth):
     render_seconds(synth, 0.05)
     assert synth.get_num_notes_playing() == 1
     assert synth.get_last_sysex_status() == 0  # never completed
+
+
+# ---------------------------------------------------------------------
+# CC mapping (set_cc_mapping / get_cc_mapping)
+# ---------------------------------------------------------------------
+
+DEFAULT_CC_MAP = {
+    "CC_MOD_WHEEL": 1,
+    "CC_BREATH": 2,
+    "CC_FOOT": 4,
+    "CC_PORTAMENTO_TIME": 5,
+    "CC_SUSTAIN": 64,
+    "CC_PORTAMENTO_MODE": 65,
+    "CC_SOSTENUTO": 66,
+    "CC_FILTER_CUTOFF": 74,
+    "CC_FILTER_RESONANCE": 71,
+    "CC_ALL_SOUND_OFF": 120,
+    "CC_RESET_ALL_CONTROLLERS": 121,
+    "CC_ALL_NOTES_OFF": 123,
+}
+
+
+def test_cc_defaults(synth):
+    import synth_dexed
+    for name, cc in DEFAULT_CC_MAP.items():
+        assert synth.get_cc_mapping(getattr(synth_dexed, name)) == cc, name
+
+
+def release(synth, chunks=8):
+    """render past the (short) release so silent voices drop out"""
+    for _ in range(chunks):
+        synth.render(CHUNK)
+    return synth.get_num_notes_playing()
+
+
+def test_cc_remapped_control_reaches_the_engine(synth, bank_data):
+    # move sustain to CC 21, then drive it through process_midi
+    synth.set_cc_mapping(CC_SUSTAIN, 21)
+    assert synth.get_cc_mapping(CC_SUSTAIN) == 21
+
+    synth.process_midi(cc(21, 127))
+    synth.process_midi(note_on(60, 100))
+    render_seconds(synth, 0.05)
+    synth.process_midi(note_off(60))
+    held = render_seconds(synth, 0.2)
+    assert synth.get_num_notes_playing() == 1  # CC 21 now holds the note
+    assert rms(held) > 100.0
+
+    synth.process_midi(cc(21, 0))  # pedal up releases the held note
+    assert release(synth) == 0
+
+    # the old CC 64 is unmapped now and must do nothing
+    synth.process_midi(cc(64, 127))
+    synth.process_midi(note_on(60, 100))
+    render_seconds(synth, 0.05)
+    synth.process_midi(note_off(60))
+    assert release(synth) == 0
+
+
+def test_cc_mapping_moves_conflicts(synth):
+    # a CC can only be mapped once: mapping it to a second control takes
+    # it away from the first
+    synth.set_cc_mapping(CC_SUSTAIN, 21)
+    synth.set_cc_mapping(CC_SOSTENUTO, 21)
+    assert synth.get_cc_mapping(CC_SOSTENUTO) == 21
+    assert synth.get_cc_mapping(CC_SUSTAIN) == 0
+
+
+def test_cc_unmap_and_filter_ccs(synth):
+    # 0 = unmapped: the control is ignored
+    synth.set_cc_mapping(CC_ALL_NOTES_OFF, 0)
+    assert synth.get_cc_mapping(CC_ALL_NOTES_OFF) == 0
+    synth.process_midi(note_on(60, 100))
+    render_seconds(synth, 0.05)
+    synth.process_midi(cc(123, 0))  # no longer routed
+    assert synth.get_num_notes_playing() == 1
+
+    # the filter is on the standard "sound controller" numbers: cutoff
+    # 74, resonance 71 - audibly the cutoff sweeps the brightness
+    assert synth.get_cc_mapping(CC_FILTER_CUTOFF) == 74
+    assert synth.get_cc_mapping(CC_FILTER_RESONANCE) == 71
+    synth.process_midi(note_on(60, 100))
+    render_seconds(synth, 0.1)
+    bright = rms(render_seconds(synth, 0.4))
+    synth.process_midi(cc(74, 0))  # cutoff closed
+    dark = rms(render_seconds(synth, 0.4))
+    assert dark < bright * 0.5, "cutoff CC must darken the tone"
+    synth.process_midi(cc(74, 127))
+    assert rms(render_seconds(synth, 0.4)) > dark  # open again

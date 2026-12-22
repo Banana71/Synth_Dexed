@@ -14,6 +14,18 @@ from ._synth_dexed import (
     ENGINE_MKI,
     ENGINE_OPL,
     VOICE_SIZE,
+    CC_MOD_WHEEL,
+    CC_BREATH,
+    CC_FOOT,
+    CC_PORTAMENTO_TIME,
+    CC_SUSTAIN,
+    CC_PORTAMENTO_MODE,
+    CC_SOSTENUTO,
+    CC_FILTER_CUTOFF,
+    CC_FILTER_RESONANCE,
+    CC_ALL_SOUND_OFF,
+    CC_RESET_ALL_CONTROLLERS,
+    CC_ALL_NOTES_OFF,
 )
 
 # sounddevice (PortAudio) and soundfile (libsndfile) depend on system
@@ -37,6 +49,18 @@ __all__ = [
     "ENGINE_MKI",
     "ENGINE_OPL",
     "VOICE_SIZE",
+    "CC_MOD_WHEEL",
+    "CC_BREATH",
+    "CC_FOOT",
+    "CC_PORTAMENTO_TIME",
+    "CC_SUSTAIN",
+    "CC_PORTAMENTO_MODE",
+    "CC_SOSTENUTO",
+    "CC_FILTER_CUTOFF",
+    "CC_FILTER_RESONANCE",
+    "CC_ALL_SOUND_OFF",
+    "CC_RESET_ALL_CONTROLLERS",
+    "CC_ALL_NOTES_OFF",
 ]
 
 if TYPE_CHECKING:
@@ -105,6 +129,25 @@ class Dexed:
         load the voice there.
         """
         return bytes(self._synth.get_voice_sysex())
+
+    def set_cc_mapping(self, control: int, cc: int) -> None:
+        """Remap one entry of the :meth:`process_midi` control change
+        dispatch table.
+
+        *control* is one of the ``CC_*`` module constants (e.g.
+        ``CC_SUSTAIN``), *cc* the new MIDI CC number (0 = unmapped; a cc
+        already used by another control is taken away from it). Defaults:
+        modwheel 1, breath 2, foot 4, portamento time 5, sustain 64,
+        portamento mode 65, sostenuto 66, filter cutoff 74, filter
+        resonance 71, all sound off 120, reset all controllers 121, all
+        notes off 123.
+        """
+        self._synth.set_cc_mapping(control, cc)
+
+    def get_cc_mapping(self, control: int) -> int:
+        """Return the MIDI CC number currently routed to *control*
+        (one of the ``CC_*`` constants; 0 = unmapped)."""
+        return self._synth.get_cc_mapping(control)
 
     # ------------------------------------------------------------------
     # Note playing

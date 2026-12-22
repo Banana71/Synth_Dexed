@@ -278,6 +278,13 @@ public:
     uint8_t get_midi_channel() { return dexed_.getMidiChannel(); }
     int16_t get_last_sysex_status() { return dexed_.getLastSysexStatus(); }
 
+    void set_cc_mapping(uint8_t control, uint8_t cc) {
+        dexed_.setCCMapping(control, cc);
+    }
+    uint8_t get_cc_mapping(uint8_t control) {
+        return dexed_.getCCMapping(control);
+    }
+
     py::bytes get_voice_sysex() {
         uint8_t buffer[DEXED_MIDI_SYSEX_VOICE_DUMP];
         int16_t len = dexed_.getVoiceSysex(buffer, sizeof(buffer));
@@ -477,12 +484,34 @@ PYBIND11_MODULE(_synth_dexed, m) {
              "into process_midi() of another instance to load it, or "
              "send it over MIDI as the answer to a dump request "
              "(F0 43 2n 00 F7, see get_last_sysex_status() == 500)")
+        .def("set_cc_mapping", &PyDexed::set_cc_mapping, py::arg("control"),
+             py::arg("cc"),
+             "Remap one entry of the process_midi() control change "
+             "dispatch table: control is one of the CC_* module "
+             "constants, cc the new MIDI CC number (0 = unmapped; a cc "
+             "already used by another control is taken away from it)")
+        .def("get_cc_mapping", &PyDexed::get_cc_mapping, py::arg("control"),
+             "Current MIDI CC number of one control (0 = unmapped)")
         ;
 
     // Engine type constants
     m.attr("ENGINE_MSFA") = py::int_(0);
     m.attr("ENGINE_MKI") = py::int_(1);
     m.attr("ENGINE_OPL") = py::int_(2);
+
+    // Control numbers of the CC dispatch table (set_cc_mapping / get_cc_mapping)
+    m.attr("CC_MOD_WHEEL") = py::int_(static_cast<int>(CC_MOD_WHEEL));
+    m.attr("CC_BREATH") = py::int_(static_cast<int>(CC_BREATH));
+    m.attr("CC_FOOT") = py::int_(static_cast<int>(CC_FOOT));
+    m.attr("CC_PORTAMENTO_TIME") = py::int_(static_cast<int>(CC_PORTAMENTO_TIME));
+    m.attr("CC_SUSTAIN") = py::int_(static_cast<int>(CC_SUSTAIN));
+    m.attr("CC_PORTAMENTO_MODE") = py::int_(static_cast<int>(CC_PORTAMENTO_MODE));
+    m.attr("CC_SOSTENUTO") = py::int_(static_cast<int>(CC_SOSTENUTO));
+    m.attr("CC_FILTER_CUTOFF") = py::int_(static_cast<int>(CC_FILTER_CUTOFF));
+    m.attr("CC_FILTER_RESONANCE") = py::int_(static_cast<int>(CC_FILTER_RESONANCE));
+    m.attr("CC_ALL_SOUND_OFF") = py::int_(static_cast<int>(CC_ALL_SOUND_OFF));
+    m.attr("CC_RESET_ALL_CONTROLLERS") = py::int_(static_cast<int>(CC_RESET_ALL_CONTROLLERS));
+    m.attr("CC_ALL_NOTES_OFF") = py::int_(static_cast<int>(CC_ALL_NOTES_OFF));
 
     // Voice parameter constants
     m.attr("VOICE_SIZE") = py::int_(156);
