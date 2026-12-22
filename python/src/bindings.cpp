@@ -293,6 +293,41 @@ public:
         return py::bytes(reinterpret_cast<const char*>(buffer), len);
     }
 
+    py::bytes get_voice_extra_sysex() {
+        uint8_t buffer[DEXED_MIDI_SYSEX_VOICE_EXTRA];
+        int16_t len = dexed_.getVoiceExtraSysex(buffer, sizeof(buffer));
+        if (len < 0)
+            throw std::runtime_error("building the voice extension block failed");
+        return py::bytes(reinterpret_cast<const char*>(buffer), len);
+    }
+
+    py::bytes get_bank_sysex(
+            py::array_t<uint8_t, py::array::c_style | py::array::forcecast> voices) {
+        py::buffer_info info = voices.request();
+        if (info.ndim != 2 || info.shape[1] != NUM_VOICE_PARAMETERS)
+            throw std::runtime_error(
+                "voices must be an (n, 156) uint8 array of unpacked voices");
+        if (info.shape[0] < 1 || info.shape[0] > 32)
+            throw std::runtime_error("a bank needs 1..32 voices");
+        uint8_t buffer[DEXED_MIDI_SYSEX_BANK_DUMP];
+        int16_t len = dexed_.getBankSysex(
+            static_cast<const uint8_t*>(info.ptr),
+            static_cast<uint16_t>(info.shape[0]), buffer, sizeof(buffer));
+        if (len < 0)
+            throw std::runtime_error("building the bank sysex dump failed");
+        return py::bytes(reinterpret_cast<const char*>(buffer), len);
+    }
+
+    bool has_bank_dump() { return dexed_.hasBankDump(); }
+
+    py::bytes get_bank_dump() {
+        uint8_t buffer[DEXED_MIDI_SYSEX_BANK_DUMP];
+        int16_t len = dexed_.getBankDump(buffer, sizeof(buffer));
+        if (len < 0)
+            throw std::runtime_error("no bank dump pending");
+        return py::bytes(reinterpret_cast<const char*>(buffer), len);
+    }
+
 private:
     DexedPublic dexed_;
     uint32_t sample_rate_;
@@ -484,6 +519,24 @@ PYBIND11_MODULE(_synth_dexed, m) {
              "into process_midi() of another instance to load it, or "
              "send it over MIDI as the answer to a dump request "
              "(F0 43 2n 00 F7, see get_last_sysex_status() == 500)")
+        .def("get_voice_extra_sysex", &PyDexed::get_voice_extra_sysex,
+             "Build the SDEX voice extension block (11 bytes, format "
+             "0x7d) of the current voice: version, operator enable byte "
+             "(data[155]) and a reserved byte. Send it right after "
+             "get_voice_sysex(); a real DX7 ignores it. A received block "
+             "is applied immediately (status 600, see "
+             "get_last_sysex_status()) and survives later VCED loads")
+        .def("get_bank_sysex", &PyDexed::get_bank_sysex, py::arg("voices"),
+             "Build a complete DX7 32-voice bank bulk dump (VBD/VMEM, "
+             "4104 bytes) from an (n, 156) uint8 array of unpacked "
+             "voices (1..32); missing slots are zero filled like an "
+             "uninitialized bank")
+        .def("has_bank_dump", &PyDexed::has_bank_dump,
+             "True when the last completed SysEx was a bank bulk dump "
+             "(status 200); cleared by get_bank_dump() or the next SysEx")
+        .def("get_bank_dump", &PyDexed::get_bank_dump,
+             "Return the 4096 packed voice bytes of a received bank bulk "
+             "dump (e.g. to write them to disk) and clear the flag")
         .def("set_cc_mapping", &PyDexed::set_cc_mapping, py::arg("control"),
              py::arg("cc"),
              "Remap one entry of the process_midi() control change "

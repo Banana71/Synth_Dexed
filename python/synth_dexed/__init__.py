@@ -130,6 +130,39 @@ class Dexed:
         """
         return bytes(self._synth.get_voice_sysex())
 
+    def get_voice_extra_sysex(self) -> bytes:
+        """Build the SDEX voice extension block (11 bytes, format 0x7d)
+        of the current voice.
+
+        It carries the operator enable byte (``data[155]``), the one
+        per-voice datum that does not fit into the 155 byte VCED layout.
+        Send it right after :meth:`get_voice_sysex` when the receiver is
+        a Synth_Dexed (a real DX7 ignores it); a received block is
+        applied immediately (``get_last_sysex_status() == 600``) and
+        survives later VCED loads.
+        """
+        return bytes(self._synth.get_voice_extra_sysex())
+
+    def get_bank_sysex(self, voices) -> bytes:
+        """Build a complete DX7 32-voice bank bulk dump (VBD/VMEM, 4104
+        bytes) from an ``(n, 156)`` uint8 array of unpacked voices
+        (1..32); missing slots are zero filled like an uninitialized
+        bank. The result validates through :meth:`process_midi` with
+        status 200 and can be stored as a ``.syx`` file.
+        """
+        return bytes(self._synth.get_bank_sysex(voices))
+
+    def has_bank_dump(self) -> bool:
+        """True when the last completed SysEx was a bank bulk dump
+        (status 200); cleared by :meth:`get_bank_dump` or the next
+        SysEx."""
+        return self._synth.has_bank_dump()
+
+    def get_bank_dump(self) -> bytes:
+        """Return the 4096 packed voice bytes of a received bank bulk
+        dump (e.g. to write them to disk) and clear the flag."""
+        return bytes(self._synth.get_bank_dump())
+
     def set_cc_mapping(self, control: int, cc: int) -> None:
         """Remap one entry of the :meth:`process_midi` control change
         dispatch table.

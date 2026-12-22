@@ -140,6 +140,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   midi_sysex_len = 0;
   midi_sysex_active = false;
   midi_sysex_overflow = false;
+  midi_bank_dump = false;
   midi_sysex_status = 0;
 
   engineMsfa = new EngineMsfa;
@@ -931,53 +932,36 @@ bool Dexed::decodeVoice(uint8_t* new_data, uint8_t* encoded_data)
   return (true);
 }
 
-bool Dexed::encodeVoice(uint8_t* encoded_data)
+// Pack an unpacked 156 byte voice (VCED layout + operator enable) into
+// the 128 byte VMEM bank format - the inverse of decodeVoice().
+static void pack_voice(const uint8_t* unpacked, uint8_t* packed)
 {
-  uint8_t* p_data = data;
+  const uint8_t* p_data = unpacked;
   uint8_t op;
 
   for (op = 0; op < 6; op++)
   {
-    //  DEXED_OP_EG_R1,           // 0
-    //  DEXED_OP_EG_R2,           // 1
-    //  DEXED_OP_EG_R3,           // 2
-    //  DEXED_OP_EG_R4,           // 3
-    //  DEXED_OP_EG_L1,           // 4
-    //  DEXED_OP_EG_L2,           // 5
-    //  DEXED_OP_EG_L3,           // 6
-    //  DEXED_OP_EG_L4,           // 7
-    //  DEXED_OP_LEV_SCL_BRK_PT,  // 8
-    //  DEXED_OP_SCL_LEFT_DEPTH,  // 9
-    //  DEXED_OP_SCL_RGHT_DEPTH,  // 10
-    memcpy(&encoded_data[op * 17], &data[op * 21], 11);
-    encoded_data[(op * 17) + 11] = ((*(p_data + DEXED_OP_SCL_RGHT_CURVE + (op * 21)) & 0x0c) << 2) | (*(p_data + DEXED_OP_SCL_LEFT_CURVE + (op * 21)) & 0x03);
-    encoded_data[(op * 17) + 12] = ((*(p_data + DEXED_OP_OSC_DETUNE + (op * 21)) & 0x0f) << 3) | (*(p_data + DEXED_OP_OSC_RATE_SCALE + (op * 21)) & 0x07);
-    encoded_data[(op * 17) + 13] = ((*(p_data + DEXED_OP_KEY_VEL_SENS + (op * 21)) & 0x07) << 2) | (*(p_data + DEXED_OP_AMP_MOD_SENS + (op * 21)) & 0x03);
-    encoded_data[(op * 17) + 14] = *(p_data + DEXED_OP_OUTPUT_LEV + (op * 21));
-    encoded_data[(op * 17) + 15] = ((*(p_data + DEXED_OP_FREQ_COARSE + (op * 21)) & 0x1f) << 1) | (*(p_data + DEXED_OP_OSC_MODE + (op * 21)) & 0x01);
-    encoded_data[(op * 17) + 16] = *(p_data + DEXED_OP_FREQ_FINE + (op * 21));
+    memcpy(&packed[op * 17], &unpacked[op * 21], 11);
+    packed[(op * 17) + 11] = ((*(p_data + DEXED_OP_SCL_RGHT_CURVE + (op * 21)) & 0x0c) << 2) | (*(p_data + DEXED_OP_SCL_LEFT_CURVE + (op * 21)) & 0x03);
+    packed[(op * 17) + 12] = ((*(p_data + DEXED_OP_OSC_DETUNE + (op * 21)) & 0x0f) << 3) | (*(p_data + DEXED_OP_OSC_RATE_SCALE + (op * 21)) & 0x07);
+    packed[(op * 17) + 13] = ((*(p_data + DEXED_OP_KEY_VEL_SENS + (op * 21)) & 0x07) << 2) | (*(p_data + DEXED_OP_AMP_MOD_SENS + (op * 21)) & 0x03);
+    packed[(op * 17) + 14] = *(p_data + DEXED_OP_OUTPUT_LEV + (op * 21));
+    packed[(op * 17) + 15] = ((*(p_data + DEXED_OP_FREQ_COARSE + (op * 21)) & 0x1f) << 1) | (*(p_data + DEXED_OP_OSC_MODE + (op * 21)) & 0x01);
+    packed[(op * 17) + 16] = *(p_data + DEXED_OP_FREQ_FINE + (op * 21));
   }
-  //  DEXED_PITCH_EG_R1,        // 0
-  //  DEXED_PITCH_EG_R2,        // 1
-  //  DEXED_PITCH_EG_R3,        // 2
-  //  DEXED_PITCH_EG_R4,        // 3
-  //  DEXED_PITCH_EG_L1,        // 4
-  //  DEXED_PITCH_EG_L2,        // 5
-  //  DEXED_PITCH_EG_L3,        // 6
-  //  DEXED_PITCH_EG_L4,        // 7
-  memcpy(&encoded_data[102], &data[DEXED_VOICE_OFFSET], 8);
-  encoded_data[110] = (*(p_data + DEXED_VOICE_OFFSET + DEXED_ALGORITHM) & 0x1f);
-  encoded_data[111] = (((*(p_data + DEXED_VOICE_OFFSET + DEXED_OSC_KEY_SYNC) & 0x01) << 3) | ((*(p_data + DEXED_VOICE_OFFSET + DEXED_FEEDBACK)) & 0x07));
-  //  DEXED_LFO_SPEED,          // 11
-  //  DEXED_LFO_DELAY,          // 12
-  //  DEXED_LFO_PITCH_MOD_DEP,  // 13
-  //  DEXED_LFO_AMP_MOD_DEP,    // 14
-  memcpy(&encoded_data[112], &data[DEXED_VOICE_OFFSET + DEXED_LFO_SPEED], 4);
-  encoded_data[116] = (((*(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_PITCH_MOD_SENS) & 0x07) << 4) | (((*(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_WAVE)) & 0x07) << 1) | ((*(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_SYNC)) & 0x01));
-  encoded_data[117] = *(p_data + DEXED_VOICE_OFFSET + DEXED_TRANSPOSE);
-  memset(&encoded_data[118], 0, 10);
-  memcpy(&encoded_data[118], &data[DEXED_VOICE_OFFSET + DEXED_NAME], 10);
+  memcpy(&packed[102], &unpacked[DEXED_VOICE_OFFSET], 8);
+  packed[110] = (*(p_data + DEXED_VOICE_OFFSET + DEXED_ALGORITHM) & 0x1f);
+  packed[111] = (((*(p_data + DEXED_VOICE_OFFSET + DEXED_OSC_KEY_SYNC) & 0x01) << 3) | ((*(p_data + DEXED_VOICE_OFFSET + DEXED_FEEDBACK)) & 0x07));
+  memcpy(&packed[112], &unpacked[DEXED_VOICE_OFFSET + DEXED_LFO_SPEED], 4);
+  packed[116] = (((*(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_PITCH_MOD_SENS) & 0x07) << 4) | (((*(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_WAVE)) & 0x07) << 1) | ((*(p_data + DEXED_VOICE_OFFSET + DEXED_LFO_SYNC)) & 0x01));
+  packed[117] = *(p_data + DEXED_VOICE_OFFSET + DEXED_TRANSPOSE);
+  memset(&packed[118], 0, 10);
+  memcpy(&packed[118], &unpacked[DEXED_VOICE_OFFSET + DEXED_NAME], 10);
+}
 
+bool Dexed::encodeVoice(uint8_t* encoded_data)
+{
+  pack_voice(data, encoded_data);
   return (true);
 }
 
@@ -1185,11 +1169,14 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
         -12:    (processMidi) message longer than DEXED_MIDI_SYSEX_MAX.
         -13:    DX7II-only format (ACED/AMEM/PMEM), not supported.
         -14:    Dump request for an unsupported format (only VCED is dumped).
+        -15:    Unknown SDEX extension block (length or version).
+        -16:    Checksum error for SDEX block.
 	64-77:  Function parameter changed.
 	100:    Voice loaded.
-	200:    Bank loaded.
+	200:    Bank loaded (payload available via getBankDump()).
 	300-455: Voice parameter changed.
 	500:    Dump request (VCED) received, answer with getVoiceSysex().
+	600:    SDEX voice extension received (operator enable applied).
 */
 {
   int32_t bulk_checksum_calc = 0;
@@ -1344,7 +1331,30 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
       if (bulk_checksum_calc != bulk_checksum)
         return(-10);
 
+      midi_bank_dump = true; // payload available via getBankDump()
       return(200);
+      break;
+    case 11: // SDEX voice extension: F0 43 0n 7D 00 03 <v> <op> <rsvd> <cs> F7
+      if (sub_status != 0 || format != DEXED_SDEX_FORMAT)
+        return(-11);
+
+      if ( ((sysex[4] << 7) | sysex[5]) != 3 || sysex[6] != DEXED_SDEX_VERSION )
+        return(-15); // unknown block layout: no parameter is touched
+
+      bulk_checksum_calc = 0;
+      for (uint8_t i = 0; i < 3 ; i++)
+        bulk_checksum_calc -= sysex[i + 6];
+      bulk_checksum_calc &= 0x7f;
+
+      if (bulk_checksum_calc != bulk_checksum)
+        return(-16);
+
+      // the operator enable is the only per-voice datum outside the
+      // 155 byte VCED layout; it survives a later VCED load, because
+      // loadVoiceParameters() only copies those 155 bytes
+      data[155] = sysex[7] & 0x3f;
+      doRefreshVoice();
+      return(600);
       break;
     default:
       return(-11);
@@ -1379,6 +1389,93 @@ int16_t Dexed::getVoiceSysex(uint8_t* buffer, uint16_t size)
   buffer[i++] = 0xf7;
 
   return (i);
+}
+
+int16_t Dexed::getVoiceExtraSysex(uint8_t* buffer, uint16_t size)
+{
+  if ( buffer == NULL || size < DEXED_MIDI_SYSEX_VOICE_EXTRA )
+    return(-1);
+
+  uint16_t i = 0;
+  uint8_t payload[3];
+  uint8_t checksum = 0;
+
+  payload[0] = DEXED_SDEX_VERSION;
+  payload[1] = data[155] & 0x3f; // operator enable, 6 bit on the wire
+  payload[2] = 0x00;             // reserved
+
+  buffer[i++] = 0xf0;
+  buffer[i++] = 0x43;
+  buffer[i++] = 0x00 | (sysex_dump_device & 0x0f);
+  buffer[i++] = DEXED_SDEX_FORMAT;
+  buffer[i++] = 0x00;            // byte count 3 as 7-bit MSB/LSB pair
+  buffer[i++] = 0x03;
+  for (uint8_t v = 0; v < 3; v++)
+  {
+    buffer[i] = payload[v];
+    checksum -= payload[v];
+    i++;
+  }
+  buffer[i++] = checksum & 0x7f;
+  buffer[i++] = 0xf7;
+
+  return (i);
+}
+
+int16_t Dexed::getBankSysex(const uint8_t* voices, uint16_t count,
+                            uint8_t* buffer, uint16_t size)
+{
+  if ( buffer == NULL || voices == NULL || count == 0 || count > 32
+       || size < DEXED_MIDI_SYSEX_BANK_DUMP )
+    return(-1);
+
+  uint16_t i = 0;
+  uint8_t checksum = 0;
+
+  buffer[i++] = 0xf0;
+  buffer[i++] = 0x43;
+  buffer[i++] = 0x00 | (sysex_dump_device & 0x0f);
+  buffer[i++] = 0x09;            // format: VMEM bank
+  buffer[i++] = 0x20;            // byte count 4096 as 7-bit MSB/LSB pair
+  buffer[i++] = 0x00;
+
+  for (uint8_t v = 0; v < 32; v++)
+  {
+    uint8_t packed[128];
+
+    if ( v < count )
+      pack_voice(voices + v * NUM_VOICE_PARAMETERS, packed);
+    else
+      memset(packed, 0, sizeof(packed)); // uninitialized bank slots
+
+    for (uint8_t b = 0; b < 128; b++)
+    {
+      buffer[i] = packed[b];
+      checksum -= buffer[i];
+      i++;
+    }
+  }
+
+  buffer[i++] = checksum & 0x7f;
+  buffer[i++] = 0xf7;
+
+  return (i);
+}
+
+bool Dexed::hasBankDump(void)
+{
+  return (midi_bank_dump);
+}
+
+int16_t Dexed::getBankDump(uint8_t* buffer, uint16_t size)
+{
+  if ( buffer == NULL || size < DEXED_MIDI_SYSEX_BANK_PAYLOAD || !midi_bank_dump )
+    return(-1);
+
+  memcpy(buffer, midi_sysex + 6, DEXED_MIDI_SYSEX_BANK_PAYLOAD);
+  midi_bank_dump = false;
+
+  return (DEXED_MIDI_SYSEX_BANK_PAYLOAD);
 }
 
 /*
@@ -1501,6 +1598,7 @@ bool Dexed::processMidiByte(uint8_t byte)
     {
       midi_sysex_active = true;
       midi_sysex_overflow = false;
+      midi_bank_dump = false;
       midi_sysex_len = 1;
       midi_sysex[0] = 0xf0;
       midi_running_status = 0;

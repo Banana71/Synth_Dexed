@@ -218,6 +218,27 @@ def pack_voice_dump(packed: bytes) -> bytes:
             + bytes((checksum, 0xF7)))
 
 
+def pack_bank_dump(packed_voices) -> bytes:
+    """Wrap up to 32 packed 128 byte voices into a 4104 byte DX7 bank
+    bulk dump (VBD: F0 43 0n 09 20 00 <4096> <cs> F7); missing slots
+    are zero filled like an uninitialized hardware bank. The result
+    validates through process_midi() (status 200) and loads on a real
+    DX7."""
+    packed_voices = list(packed_voices)
+    if not 1 <= len(packed_voices) <= 32:
+        raise ValueError("a bank needs 1..32 voices")
+    data = bytearray(4096)
+    for v, packed in enumerate(packed_voices):
+        packed = bytes(packed)
+        if len(packed) != 128:
+            raise ValueError(
+                f"packed voice must be 128 bytes, got {len(packed)}")
+        data[v * 128:(v + 1) * 128] = packed
+    checksum = -(sum(data)) & 0x7F
+    return (bytes((0xF0, 0x43, 0x00, 0x09, 0x20, 0x00)) + bytes(data)
+            + bytes((checksum, 0xF7)))
+
+
 def load_voice_sysex(dexed: Dexed, packed: bytes) -> str:
     """Load one voice by feeding a 1-voice bulk dump (VCED) through the
     central MIDI dispatcher (processMidi), like the hardware receiving

@@ -476,6 +476,95 @@ def test_channel_message_aborts_open_sysex(synth):
 
 
 # ---------------------------------------------------------------------
+# SDEX voice extension block + bank send/receive
+# ---------------------------------------------------------------------
+
+def test_sdex_voice_extra_roundtrip(synth, bank_data):
+    packed = bank_data[6:6 + 128]
+    synth.process_midi(voice_dump(packed))
+    synth.set_voice_data_element(155, 0x15)  # operator enable 0b010101
+
+    msg = synth.get_voice_extra_sysex()
+    assert len(msg) == 11
+    assert msg[0] == 0xF0 and msg[1] == 0x43
+    assert msg[3] == 0x7D and msg[4:6] == bytes([0x00, 0x03])
+    assert msg[6] == 1  # SDEX layout version
+    assert msg[7] == 0x15 and msg[8] == 0  # op enable + reserved
+    assert msg[-2] == syx_checksum(msg[6:9]) and msg[-1] == 0xF7
+
+    other = Dexed(16, SR)
+    other.process_midi(voice_dump(packed))
+    other.process_midi(msg)
+    assert other.get_last_sysex_status() == 600
+    assert other.get_voice_data()[155] == 0x15
+    # the 155 VCED bytes were not touched
+    assert bytes(other.get_voice_data()[0:155]) == unpack_voice(packed)
+
+
+def test_sdex_extra_order_independent(bank_data):
+    # the block may arrive before or after its VCED: data[155] survives
+    # a VCED load (loadVoiceParameters only copies 155 bytes)
+    packed = bank_data[6:6 + 128]
+    a, b = Dexed(16, SR), Dexed(16, SR)
+    a.render(CHUNK)
+    b.render(CHUNK)
+
+    a.process_midi(voice_dump(packed))
+    a.process_midi(a.get_voice_extra_sysex())
+    b.process_midi(b.get_voice_extra_sysex())
+    b.process_midi(voice_dump(packed))
+
+    assert a.get_voice_data()[155] == b.get_voice_data()[155] == 0x3f
+    assert bytes(a.get_voice_data()) == bytes(b.get_voice_data())
+
+
+def test_sdex_unknown_version_rejected(synth):
+    before = bytes(synth.get_voice_data())
+    bad = bytes([0xF0, 0x43, 0x00, 0x7D, 0x00, 0x03, 0x02, 0x3F, 0x00])
+    bad += bytes([syx_checksum(bad[6:9]), 0xF7])  # version 2
+
+    synth.process_midi(bad)
+    assert synth.get_last_sysex_status() == -15
+    assert bytes(synth.get_voice_data()) == before  # nothing applied
+
+
+def test_sdex_checksum_error_rejected(synth):
+    msg = bytearray(synth.get_voice_extra_sysex())
+    msg[-2] ^= 0x01  # corrupt the checksum
+    synth.process_midi(bytes(msg))
+    assert synth.get_last_sysex_status() == -16
+
+
+def test_bank_send_and_receive(synth, bank_data):
+    voice156 = unpack_voice(bank_data[6:6 + 128]) + bytes([0x3f])
+    voices = np.frombuffer(bytes(voice156), dtype=np.uint8).reshape(1, 156)
+    dump = synth.get_bank_sysex(voices)
+
+    assert len(dump) == 4104
+    assert dump[:6] == bytes([0xF0, 0x43, 0x00, 0x09, 0x20, 0x00])
+    assert dump[-1] == 0xF7
+    assert dump[-2] == syx_checksum(dump[6:6 + 4096])
+    # slots 1..31 are zero filled like an uninitialized bank
+    assert dump[6 + 128:6 + 4096] == bytes(4096 - 128)
+
+    assert synth.process_midi(dump) == 1
+    assert synth.get_last_sysex_status() == 200
+    assert synth.has_bank_dump()
+    assert synth.get_bank_dump() == dump[6:6 + 4096]
+    assert not synth.has_bank_dump()
+
+
+def test_pack_bank_dump_reproduces_the_original_bank(synth, bank_data):
+    from synth_dexed.demo import pack_bank_dump
+
+    voices = [bank_data[6 + v * 128:6 + (v + 1) * 128] for v in range(32)]
+    rebuilt = pack_bank_dump(voices)
+    assert rebuilt == bank_data  # byte-identical to the TX81Z dump
+    assert synth.process_midi(rebuilt) == 1
+    assert synth.get_last_sysex_status() == 200
+
+
+# ---------------------------------------------------------------------
 # CC mapping (set_cc_mapping / get_cc_mapping)
 # ---------------------------------------------------------------------
 

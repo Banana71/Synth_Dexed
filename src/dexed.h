@@ -75,6 +75,25 @@ enum DexedCCControls {
 // getVoiceSysex().
 #define DEXED_MIDI_SYSEX_VOICE_DUMP 163
 
+// Synth_Dexed private extension blocks (Yamaha header, format
+// DEXED_SDEX_FORMAT - a real DX7 ignores unknown formats silently).
+// Layout version in the first payload byte: a receiver that does not
+// know a version rejects the block (-15) without touching its state,
+// so parameters can be added by bumping the version.
+#define DEXED_SDEX_FORMAT 0x7d
+#define DEXED_SDEX_VERSION 1
+
+// SDEX voice extension: F0 43 0n 7D 00 03 <version> <op_enable>
+// <reserved> <cs> F7 - carries the operator enable byte that does not
+// fit into the 155 byte VCED. Buffer size for getVoiceExtraSysex().
+#define DEXED_MIDI_SYSEX_VOICE_EXTRA 11
+
+// Complete DX7 32-voice bank bulk dump (VBD/VMEM): F0 43 0n 09 20 00
+// <32 x 128 packed voices> <checksum> F7. Buffer sizes for
+// getBankSysex() (send) and getBankDump() (receive).
+#define DEXED_MIDI_SYSEX_BANK_DUMP 4104
+#define DEXED_MIDI_SYSEX_BANK_PAYLOAD 4096
+
 // Maximum size of a SysEx message buffered by processMidi(): a DX7
 // bank bulk dump is 4104 bytes, a single voice bulk dump 163 bytes.
 // Define before including this header (e.g. 163) to trade bank dump
@@ -276,6 +295,30 @@ class Dexed
     // length (DEXED_MIDI_SYSEX_VOICE_DUMP) or -1 if the buffer is
     // smaller than that.
     int16_t getVoiceSysex(uint8_t* buffer, uint16_t size);
+
+    // Build the SDEX voice extension block (11 bytes, format 0x7d) of
+    // the current voice: it carries the operator enable byte
+    // (data[155], 6 bit) that is not part of the 155 byte VCED layout.
+    // Send it right after getVoiceSysex() when the receiver is a
+    // Synth_Dexed; a real DX7 ignores it. Same device echo and return
+    // conventions as getVoiceSysex() (length DEXED_MIDI_SYSEX_VOICE_EXTRA).
+    int16_t getVoiceExtraSysex(uint8_t* buffer, uint16_t size);
+
+    // Build a complete DX7 32-voice bank bulk dump (VBD/VMEM, 4104
+    // bytes) from count unpacked 156-byte voices (count 1..32, voices
+    // beyond count are zero filled like an uninitialized bank). Buffer
+    // size DEXED_MIDI_SYSEX_BANK_DUMP, return conventions as above.
+    int16_t getBankSysex(const uint8_t* voices, uint16_t count,
+                         uint8_t* buffer, uint16_t size);
+
+    // A received bank bulk dump (status 200): hasBankDump() tells
+    // whether the last completed SysEx was one, getBankDump() copies
+    // the 4096 packed voice bytes out (e.g. to write them to SD or
+    // EEPROM) and clears the flag. Returns the number of copied bytes
+    // (DEXED_MIDI_SYSEX_BANK_PAYLOAD) or -1 (none pending / buffer too
+    // small). The flag is also cleared when the next SysEx starts.
+    bool hasBankDump(void);
+    int16_t getBankDump(uint8_t* buffer, uint16_t size);
 
     // Sound methods
     void keyup(uint8_t pitch);
@@ -479,6 +522,7 @@ class Dexed
     uint16_t midi_sysex_len;
     bool midi_sysex_active;
     bool midi_sysex_overflow;
+    bool midi_bank_dump;           // last completed SysEx was a bank dump
     int16_t midi_sysex_status;     // result of the last completed SysEx
     bool processMidiByte(uint8_t byte);
     void processMidiMessage(uint8_t status, uint8_t data1, uint8_t data2);
