@@ -502,17 +502,16 @@ the per-voice precision is limited. Pure integer implementation
 
 ### Compressor
 
-**Not available in Teensy builds** (the whole class is compiled out
-with `#ifndef TEENSYDUINO`); use it from Python or other host builds:
+Available on **all platforms** (Teensy included), disabled by default:
 
 | Method | Description |
 |--------|-------------|
-| `setCompressor(bool)` / `getCompressor()` | Enable/disable the compressor (default off). |
-| `setCompressorPreGain_dB(v)` | Pre-gain before the compressor. |
-| `setCompressorMakeupGain_dB(v)` | Makeup gain after the compressor. |
+| `setCompressor(bool)` / `getCompressor()` | Enable/disable the compressor (default **off**). |
+| `setCompressorPreGain_dB(v)` | Pre-gain before the level detection (the DX7 output is ~-30 dBFS; raise it to reach the threshold). A negative value disables the pre-gain (the getter then reports the -128 dB log2 floor). |
+| `setCompressorMakeupGain_dB(v)` | Makeup gain after the gain stage (0 dB = none). |
 | `setCompressorAttack_sec(v)` / `setCompressorRelease_sec(v)` | Attack/release times in seconds. |
 | `setCompressorThresh_dBFS(v)` | Threshold in dBFS. |
-| `setCompressionRatio(r)` | Compression ratio. |
+| `setCompressionRatio(r)` | Compression ratio (attenuation only above the threshold). |
 
 Implemented entirely in Q24 fixed point (per-sample fused loop, Q24
 direct-form-1 biquad highpass, no CMSIS dependency) —

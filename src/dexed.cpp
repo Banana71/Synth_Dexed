@@ -43,10 +43,8 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
  : voices{nullptr},
    samplerate{float32_t(rate)},
    max_notes{maxnotes},
-   engineMsfa{nullptr}, engineMkI{nullptr}, engineOpl{nullptr}
-#if !defined(TEENSYDUINO)
-   , compressor{nullptr}
-#endif // !defined(TEENSYDUINO)
+   engineMsfa{nullptr}, engineMkI{nullptr}, engineOpl{nullptr},
+   compressor{nullptr}
    {
   Exp2::init();
   Tanh::init();
@@ -148,9 +146,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   engineOpl = new EngineOpl;
   setEngineType(MKI);
   use_output_stage = false;
-#ifndef TEENSYDUINO
   compressor = new Compressor(samplerate);
-#endif
   use_compressor = false;
 }
 
@@ -164,9 +160,7 @@ Dexed::~Dexed()
   delete engineMsfa;
   delete engineMkI;
   delete engineOpl;
-#if !defined(TEENSYDUINO)
   delete compressor;
-#endif // !defined(TEENSYDUINO)
 }
 
 void Dexed::setEngineType(uint8_t engine)
@@ -304,10 +298,8 @@ void Dexed::getSamples(int16_t* buffer, uint16_t n_samples)
     // FX and compressor run on the integer buffer (Q24 internally,
     // see PluginFx::process / Compressor::doCompression)
     fx.process(pcm, block);
-#ifndef TEENSYDUINO
     if (use_compressor == true)
       compressor->doCompression(pcm, block);
-#endif
 
     // the 2^19 pcm window is the DX7 voice frame mixing domain: it
     // carries the polyphony headroom (a full 16 voice wall fits) and
@@ -2650,7 +2642,6 @@ void Dexed::setVelocityScale(uint8_t setup = MIDI_VELOCITY_SCALING_OFF)
   setVelocityScale(velocity_offset, velocity_max);
 }
 
-#ifndef TEENSYDUINO
 void Dexed::setCompressor(bool enable_compressor)
 {
   use_compressor = enable_compressor;
@@ -2720,4 +2711,3 @@ float Dexed::getCompressionRatio(void)
 {
   return (compressor->getCompressionRatio());
 }
-#endif

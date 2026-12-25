@@ -120,9 +120,9 @@ the VCED of the current voice, exactly like the original):
 - **Three switchable FM engines** (MSFA / MKI / OPL) instead of one.
 - **TX81Z operator waveforms** (the eight OPZ shapes plus user
   uploaded custom tables): the DX7 operator is sine only.
-- **Q24 compressor** (host builds only) and the usual host-side
-  extras: polyphony settings, unison stack, Python bindings with WAV
-  rendering and a test suite.
+- **Q24 compressor** (all platforms, off by default) and the usual
+  host-side extras: polyphony settings, unison stack, Python bindings
+  with WAV rendering and a test suite.
 
 ## API
 

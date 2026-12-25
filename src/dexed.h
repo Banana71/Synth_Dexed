@@ -260,7 +260,6 @@ class Dexed
     /// discovery that this stage never touches the level
     inline void setNormalizer(bool on) { setOutputStage(on); }
     inline bool getNormalizer(void) { return getOutputStage(); }
-#ifndef TEENSYDUINO
     void setCompressor(bool comp);
     bool getCompressor(void);
     void setCompressorPreGain_dB(float pre_gain);
@@ -275,7 +274,6 @@ class Dexed
     float getCompressorRelease_sec(void);
     float getCompressorThresh_dBFS(void);
     float getCompressionRatio(void);
-#endif
     int16_t checkSystemExclusive(const uint8_t* sysex, const uint16_t len);
 
     // MIDI input: feed raw MIDI bytes (serial stream or usbMIDI/serial
@@ -546,9 +544,7 @@ class Dexed
     uint8_t velocity_offset;
     uint8_t velocity_max;
     float velocity_diff;
-#ifndef TEENSYDUINO
     Compressor* compressor;
-#endif
 };
 
 #endif

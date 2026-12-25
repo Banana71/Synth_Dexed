@@ -20,8 +20,6 @@
 #ifndef _COMPRESSOR_H
 #define _COMPRESSOR_H
 
-#ifndef TEENSYDUINO
-
 #include <inttypes.h>
 #include <stdio.h>
 #include "q24_math.h"
@@ -301,9 +299,5 @@ class Compressor
     bool use_HP_prefilter;
 
 };
-
-#else
-#warning USING TEENSYDUINO SO INTERNAL COMPRESSOR IS DISABLED!
-#endif // TEENSYDUINO
 
 #endif // _COMPRESSOR_H

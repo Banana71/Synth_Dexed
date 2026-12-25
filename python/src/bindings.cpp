@@ -229,6 +229,19 @@ public:
     void set_compressor(bool enable) { dexed_.setCompressor(enable); }
     bool get_compressor() { return dexed_.getCompressor(); }
 
+    void set_compressor_pre_gain(float pre_gain) { dexed_.setCompressorPreGain_dB(pre_gain); }
+    float get_compressor_pre_gain() { return dexed_.getCompressorPreGain_dB(); }
+    void set_compressor_makeup_gain(float makeup_gain) { dexed_.setCompressorMakeupGain_dB(makeup_gain); }
+    float get_compressor_makeup_gain() { return dexed_.getCompressorMakeupGain_dB(); }
+    void set_compressor_attack(float attack_sec) { dexed_.setCompressorAttack_sec(attack_sec); }
+    float get_compressor_attack() { return dexed_.getCompressorAttack_sec(); }
+    void set_compressor_release(float release_sec) { dexed_.setCompressorRelease_sec(release_sec); }
+    float get_compressor_release() { return dexed_.getCompressorRelease_sec(); }
+    void set_compressor_threshold(float thresh_dbfs) { dexed_.setCompressorThresh_dBFS(thresh_dbfs); }
+    float get_compressor_threshold() { return dexed_.getCompressorThresh_dBFS(); }
+    void set_compressor_ratio(float ratio) { dexed_.setCompressionRatio(ratio); }
+    float get_compressor_ratio() { return dexed_.getCompressionRatio(); }
+
     void set_output_stage(bool enable) { dexed_.setOutputStage(enable); }
     bool get_output_stage() { return dexed_.getOutputStage(); }
     /// deprecated aliases of the set/get_output_stage pair (the old
@@ -473,8 +486,28 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("get_num_notes_playing", &PyDexed::get_num_notes_playing)
         .def("set_engine_type", &PyDexed::set_engine_type, py::arg("engine"))
         .def("get_engine_type", &PyDexed::get_engine_type)
-        .def("set_compressor", &PyDexed::set_compressor, py::arg("enable"))
+        .def("set_compressor", &PyDexed::set_compressor, py::arg("enable"),
+             "Enable the Q24 compressor (default off; the DX7 has no "
+             "compressor - this is a Synth_Dexed extension)")
         .def("get_compressor", &PyDexed::get_compressor)
+        .def("set_compressor_pre_gain", &PyDexed::set_compressor_pre_gain, py::arg("pre_gain"),
+             "Compressor pre-gain in dB (before the level detection)")
+        .def("get_compressor_pre_gain", &PyDexed::get_compressor_pre_gain)
+        .def("set_compressor_makeup_gain", &PyDexed::set_compressor_makeup_gain, py::arg("makeup_gain"),
+             "Compressor makeup gain in dB (after the gain stage)")
+        .def("get_compressor_makeup_gain", &PyDexed::get_compressor_makeup_gain)
+        .def("set_compressor_attack", &PyDexed::set_compressor_attack, py::arg("attack_sec"),
+             "Compressor attack time in seconds")
+        .def("get_compressor_attack", &PyDexed::get_compressor_attack)
+        .def("set_compressor_release", &PyDexed::set_compressor_release, py::arg("release_sec"),
+             "Compressor release time in seconds")
+        .def("get_compressor_release", &PyDexed::get_compressor_release)
+        .def("set_compressor_threshold", &PyDexed::set_compressor_threshold, py::arg("thresh_dbfs"),
+             "Compressor threshold in dBFS")
+        .def("get_compressor_threshold", &PyDexed::get_compressor_threshold)
+        .def("set_compressor_ratio", &PyDexed::set_compressor_ratio, py::arg("ratio"),
+             "Compressor ratio (1 = no compression)")
+        .def("get_compressor_ratio", &PyDexed::get_compressor_ratio)
         .def("set_output_stage", &PyDexed::set_output_stage, py::arg("enable"),
              "Enable the DX7 voice output stage: every voice is "
              "quantized through the original's floating point DAC "

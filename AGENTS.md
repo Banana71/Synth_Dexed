@@ -67,10 +67,18 @@ Set via `dexed.setEngineType(engine)` where `engine` is `MSFA`, `MKI`, or `OPL`.
   - Bytes 144–155: Transpose, name (10 chars), operator on/off (1 bit each)
 
 ### Compressor
-The compressor is disabled by default in Teensy builds (whole class is `#ifndef TEENSYDUINO` in `compressor.h`). In non-Teensy builds (e.g., Python):
-- Controlled via `setCompressor(bool)` / `getCompressor()`
-- Parameters: pre-gain, attack/release times, threshold, compression ratio
-- Implemented in `compressor.h` entirely in Q24 fixed point (per-sample fused loop, Q24 direct-form-1 biquad HP filter, no arm_math/CMSIS dependency)
+
+The compressor is **available on all platforms** (Teensy included) and
+disabled by default (`setCompressor(bool)` / `getCompressor()`):
+
+- Parameters: pre-gain, attack/release times, threshold, compression
+  ratio, makeup gain. Implemented in `compressor.h` entirely in Q24
+  fixed point (per-sample fused loop, Q24 direct-form-1 biquad HP
+  filter, no arm_math/CMSIS dependency).
+- Note: the DX7 output level sits at ~-30 dBFS; raise the pre-gain
+  (e.g. `setCompressorPreGain_dB(12)`) so the level detection reaches
+  the threshold. A negative pre-gain value disables it (the getter then
+  reports the -128 dB log2 floor for that disabled marker).
 
 ## Tool usage
 - Convert SYSEX banks to C headers: `python3 tools/sysex2c.py <file1.syx> [file2.syx ...]`
