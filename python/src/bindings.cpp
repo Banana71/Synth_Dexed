@@ -487,7 +487,8 @@ PYBIND11_MODULE(_synth_dexed, m) {
         .def("set_engine_type", &PyDexed::set_engine_type, py::arg("engine"))
         .def("get_engine_type", &PyDexed::get_engine_type)
         .def("set_compressor", &PyDexed::set_compressor, py::arg("enable"),
-             "Enable the Q24 compressor (default off; the DX7 has no "
+             "Enable the Q24 compressor (default on with the DEXED_COMP_* "
+             "defaults from compressor.h; the DX7 has no "
              "compressor - this is a Synth_Dexed extension)")
         .def("get_compressor", &PyDexed::get_compressor)
         .def("set_compressor_pre_gain", &PyDexed::set_compressor_pre_gain, py::arg("pre_gain"),

@@ -145,9 +145,15 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   engineMkI = new EngineMkI;
   engineOpl = new EngineOpl;
   setEngineType(MKI);
-  use_output_stage = false;
+
+  // the output stage (DX7 voice DAC quantization) and the Q24
+  // compressor are on by default: the stage adds the original's
+  // quantization grain, the compressor (defaults see compressor.h,
+  // DEXED_COMP_*) lifts the ~-30 dBFS engine level and keeps loud
+  // passages away from the int16 ceiling
+  use_output_stage = true;
   compressor = new Compressor(samplerate);
-  use_compressor = false;
+  use_compressor = true;
 }
 
 Dexed::~Dexed()

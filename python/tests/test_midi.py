@@ -120,6 +120,7 @@ def synth():
     """Fresh Dexed with INIT VOICE, settled pending voice refresh."""
     d = Dexed(16, SR)
     d.render(CHUNK)  # consume the pending voice refresh (engine quirk)
+    d.set_compressor(False)  # these tests assert linear engine behaviour
     return d
 
 

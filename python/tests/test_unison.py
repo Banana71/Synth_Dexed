@@ -69,6 +69,7 @@ def strike(dexed, pitch=60, seconds=1.0, vel=100):
 def synth():
     d = Dexed(16, SR)
     load_voice(d, SYN_LEAD)
+    d.set_compressor(False)  # level ratio tests need the raw linear mix
     return d
 
 

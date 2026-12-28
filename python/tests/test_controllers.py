@@ -153,6 +153,7 @@ def synth():
     d = Dexed(16, SR)
     load_voice(d)
     d.set_transpose(24)  # neutral (no shift)
+    d.set_compressor(False)  # these tests assert linear engine behaviour
     return d
 
 

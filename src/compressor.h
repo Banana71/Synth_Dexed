@@ -26,6 +26,34 @@
 
 #define MAX_LEN 2048
 
+// default parameter set of the compressor, applied by
+// setDefaultValues() (i.e. on every Compressor construction).
+// Override by defining them before including compressor.h/dexed.h.
+//
+// The DX7 engine sits at ~-30 dBFS; the pre-gain lifts the signal so
+// the level detection reaches the threshold, the limiter (8:1,
+// -6 dBFS) then keeps loud passages (16 voice walls, full velocity)
+// away from the int16 ceiling. Makeup gain 0 dB: the pre-gain already
+// provides the loudness.
+#ifndef DEXED_COMP_PRE_GAIN_DB
+#define DEXED_COMP_PRE_GAIN_DB 18.0   // lift the ~-30 dBFS DX7 level
+#endif
+#ifndef DEXED_COMP_THRESH_DBFS
+#define DEXED_COMP_THRESH_DBFS -6.0   // peak limiter threshold
+#endif
+#ifndef DEXED_COMP_RATIO
+#define DEXED_COMP_RATIO 8.0
+#endif
+#ifndef DEXED_COMP_ATTACK_SEC
+#define DEXED_COMP_ATTACK_SEC 0.005
+#endif
+#ifndef DEXED_COMP_RELEASE_SEC
+#define DEXED_COMP_RELEASE_SEC 0.2
+#endif
+#ifndef DEXED_COMP_MAKEUP_DB
+#define DEXED_COMP_MAKEUP_DB 0.0
+#endif
+
 class Compressor
 {
   //GUI: inputs:1, outputs:1  //this line used for automatic generation of GUI node
@@ -37,10 +65,12 @@ class Compressor
     };
 
     void setDefaultValues(const float sample_rate_Hz) {
-      setThresh_dBFS(-20.0f);     //set the default value for the threshold for compression
-      setCompressionRatio(5.0f);  //set the default copression ratio
-      setAttack_sec(0.005f, sample_rate_Hz);  //default to this value
-      setRelease_sec(0.200f, sample_rate_Hz); //default to this value
+      setPreGain_dB(DEXED_COMP_PRE_GAIN_DB);  // lift the engine level into the detector range
+      setThresh_dBFS(DEXED_COMP_THRESH_DBFS); //set the default value for the threshold for compression
+      setCompressionRatio(DEXED_COMP_RATIO);  //set the default copression ratio
+      setAttack_sec(DEXED_COMP_ATTACK_SEC, sample_rate_Hz);  //default to this value
+      setRelease_sec(DEXED_COMP_RELEASE_SEC, sample_rate_Hz); //default to this value
+      setMakeupGain_dB(DEXED_COMP_MAKEUP_DB);
       setHPFilterCoeff((uint32_t)sample_rate_Hz);
       enableHPFilter(true);  //enable the HP filter to remove any DC offset from the audio
     }
