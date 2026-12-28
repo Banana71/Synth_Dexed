@@ -2,9 +2,10 @@
 
 The library defaults are: output stage on (the DX7 voice DAC
 quantization grain) and compressor on with the DEXED_COMP_* parameter
-set from src/compressor.h (pre-gain lifts the ~-30 dBFS engine level,
-the 8:1 limiter at -6 dBFS keeps loud passages away from the int16
-ceiling).
+set from src/compressor.h. The pre-gain is anchored to the loudest
+engine state (16 voice wall at full velocity): its peaks land just
+under the int16 ceiling while the threshold sits just below that
+state's smoothed level, so limiting only barely engages there.
 """
 
 import numpy as np
@@ -62,9 +63,10 @@ def test_fx_active_by_default():
 
 
 def test_default_compressor_parameters():
+    """the DEXED_COMP_* defaults from src/compressor.h."""
     d = Dexed(8, SR)
-    assert d.get_compressor_pre_gain() == pytest.approx(18.0, abs=0.01)
-    assert d.get_compressor_threshold() == pytest.approx(-6.0, abs=0.01)
+    assert d.get_compressor_pre_gain() == pytest.approx(10.5, abs=0.01)
+    assert d.get_compressor_threshold() == pytest.approx(-20.0, abs=0.01)
     assert d.get_compressor_ratio() == pytest.approx(8.0, abs=0.01)
     assert d.get_compressor_attack() == pytest.approx(0.005, abs=0.0005)
     assert d.get_compressor_release() == pytest.approx(0.2, abs=0.001)
@@ -72,12 +74,15 @@ def test_default_compressor_parameters():
 
 
 def test_compressor_limiter_loudness(synth):
-    """full velocity wall: the pre-gain lifts the level, the limiter
-    keeps it near full scale - far louder than the raw engine mix."""
+    """full velocity wall: the pre-gain lifts the peaks just under full
+    scale (limiting only barely reached there, no saturation) - far
+    louder than the raw engine mix."""
     synth.set_max_notes(16)
     for p in range(36, 84):  # C2..E7, 16 notes
         synth.keydown(p, 127)
-    loud = peak(render_seconds(synth, 1.0))
+    audio = render_seconds(synth, 1.0)
+    loud = peak(audio)
+    sat = int((np.abs(np.asarray(audio, dtype=np.float64)) * 32768 >= 32767.5).sum())
     for p in range(36, 84):
         synth.keyup(p)
     render_seconds(synth, 0.3)
@@ -89,7 +94,8 @@ def test_compressor_limiter_loudness(synth):
     for p in range(36, 84):
         synth.keyup(p)
 
-    print(f"  peak with defaults {loud:.0f}, raw engine {raw:.0f}")
-    assert loud > 25000.0          # lifted to (near) full scale
-    assert raw < 22000.0           # raw DX7 level sits far below
-    assert loud > 1.5 * raw
+    print(f"  peak with defaults {loud:.0f}, raw engine {raw:.0f}, saturated {sat}")
+    assert 18000.0 < loud <= 32700.0   # lifted close to, not into, full scale
+    assert sat == 0                    # the ceiling is never hammered
+    assert raw < 21000.0               # raw DX7 level sits far below
+    assert loud > 1.05 * raw           # the pre-gain lifts clearly above the raw mix

@@ -505,8 +505,10 @@ compressor); disable with `setOutputStage(false)`.
 
 Available on **all platforms** (Teensy included), **enabled by default**
 with the `DEXED_COMP_*` defaults from `src/compressor.h`
-(pre-gain 18 dB, threshold -6 dBFS, ratio 8:1, attack 5 ms,
-release 200 ms, makeup 0 dB — override the macros by defining them
+(pre-gain 10.5 dB, threshold -20 dBFS, ratio 8:1, attack 5 ms,
+release 200 ms, makeup 0 dB — the pre-gain is anchored to the loudest
+engine state so full scale is only just reached there and normal
+playing passes uncompressed; override the macros by defining them
 before the include):
 
 | Method | Description |

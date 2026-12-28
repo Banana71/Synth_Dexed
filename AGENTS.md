@@ -77,12 +77,14 @@ The compressor is **available on all platforms** (Teensy included) and
   fixed point (per-sample fused loop, Q24 direct-form-1 biquad HP
   filter, no arm_math/CMSIS dependency).
 - Defaults come from the `DEXED_COMP_*` macros in `compressor.h`
-  (override by defining them before the include): pre-gain 18 dB
-  (lifts the ~-30 dBFS DX7 engine level into the detector range),
-  threshold -6 dBFS, ratio 8:1, attack 5 ms, release 200 ms, makeup
-  0 dB. The detector is power based (smoothed RMS): sustained walls
-  are held near full scale; rare peak samples can touch the int16
-  ceiling (the output saturates, no wraparound). A negative pre-gain
+  (override by defining them before the include): pre-gain 10.5 dB,
+  threshold -20 dBFS, ratio 8:1, attack 5 ms, release 200 ms, makeup
+  0 dB. The pre-gain is anchored to the loudest engine state (a 16
+  voice wall at full velocity peaks at ~-8 dBFS with an ~11.5 dB
+  crest): its peaks land just under the int16 ceiling while the
+  threshold sits just below that state's smoothed level, so limiting
+  only barely engages there and normal playing passes uncompressed.
+  The detector is power based (smoothed RMS). A negative pre-gain
   value disables the pre-gain (the getter then reports the -128 dB
   log2 floor for that disabled marker).
 - The output stage (`src/output_stage.h`, `setOutputStage()` /

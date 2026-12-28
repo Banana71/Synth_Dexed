@@ -30,16 +30,18 @@
 // setDefaultValues() (i.e. on every Compressor construction).
 // Override by defining them before including compressor.h/dexed.h.
 //
-// The DX7 engine sits at ~-30 dBFS; the pre-gain lifts the signal so
-// the level detection reaches the threshold, the limiter (8:1,
-// -6 dBFS) then keeps loud passages (16 voice walls, full velocity)
-// away from the int16 ceiling. Makeup gain 0 dB: the pre-gain already
-// provides the loudness.
+// The pre-gain is anchored to the loudest engine state (a 16 voice
+// wall at full velocity peaks at ~-8 dBFS with an ~11.5 dB crest): it
+// lifts that state so its peaks land just under the int16 ceiling
+// while the level detector (threshold below the wall's smoothed
+// level) only grazes gain reduction there - normal playing passes
+// uncompressed. Makeup gain 0 dB: the pre-gain already provides the
+// loudness.
 #ifndef DEXED_COMP_PRE_GAIN_DB
-#define DEXED_COMP_PRE_GAIN_DB 18.0   // lift the ~-30 dBFS DX7 level
+#define DEXED_COMP_PRE_GAIN_DB 10.5   // lift the engine level, wall peaks just under full scale
 #endif
 #ifndef DEXED_COMP_THRESH_DBFS
-#define DEXED_COMP_THRESH_DBFS -6.0   // peak limiter threshold
+#define DEXED_COMP_THRESH_DBFS -20.0  // just below the wall's smoothed level: limiting only grazes
 #endif
 #ifndef DEXED_COMP_RATIO
 #define DEXED_COMP_RATIO 8.0
