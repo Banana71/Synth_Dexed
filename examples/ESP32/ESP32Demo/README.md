@@ -16,9 +16,9 @@ central `processMidi()` dispatcher.
 
 | Function | GPIO | Note |
 |---------------|------|----------------------------------------------|
-| I2S BCK (bit clock) | 26 | PCM5102A `BCK` |
-| I2S LCK (word select) | 25 | PCM5102A `LCK` / `LRCK` / `WS` |
-| I2S DOUT (data) | 22 | PCM5102A `DIN` |
+| I2S BCK (bit clock) | 26 | GY-PCM5102A `BCK` |
+| I2S LCK (word select) | 25 | GY-PCM5102A `LCK` |
+| I2S DOUT (data) | 22 | GY-PCM5102A `DIN` |
 | MIDI IN | 16 | 6N138 optocoupler output, 31250 baud, RX only |
 | LED (MIDI activity) | 2 | onboard LED of most devkits |
 
@@ -26,24 +26,38 @@ All pins are `#define`s at the top of `ESP32Demo.ino`. GPIO 16/17 are
 not available on WROVER based boards (PSRAM) — move MIDI IN there to
 e. g. GPIO 34 (input only, then the pull-up must be external).
 
-## Audio out (PCM5102A module, I2S)
+## Audio out (GY-PCM5102A module, I2S)
 
 16 bit stereo at 44100 Hz; the mono engine output is written to both
-channels. The DAC is I2S master-slave style wired as:
+channels. The GY-PCM5102A board (the small red module with the 3.5 mm
+jack) is wired as:
 
-| PCM5102A | ESP32 | Comment |
+| GY-PCM5102A | ESP32 | Comment |
 |-------|-------|---------------------------------------------|
-| VCC | 3V3 | |
+| VIN | 3V3 | onboard LDO — 5V (VUSB) also works |
 | GND | GND | |
+| SCK | GND | system clock: tied low, the module generates it from BCK with its internal PLL |
 | BCK | GPIO 26 | bit clock |
 | LCK | GPIO 25 | word select / frame clock |
 | DIN | GPIO 22 | audio data |
-| SCK | GND | module takes the clock from BCK (internal PLL) |
-| XMT | 3V3 | unmute (some modules call it `MT`) |
 
-The module's solder jumpers stay in their default positions (I2S
-format, no de-emphasis). Other I2S DACs (ES9023, UDA1334, MAX98357A
-amp, ...) work the same way with their own pin names.
+Audio out is the module's 3.5 mm jack (line level — feed an amp,
+active speakers or a headphone amp).
+
+Two things to know about this board:
+
+- **XMT / soft mute:** some GY variants expose an `XMT` (or `MT`) pin —
+  tie it to 3V3 to unmute. Most boards instead carry three solder
+  jumpers on the back (`H1L` = FLT, `H2L` = DEMP, `H3L` = XSMT).
+  If the module stays silent, bridge `H3L` (XSMT high = play); for a
+  factory-default configuration bridge all three (FLT low = normal
+  latency, DEMP low = no de-emphasis).
+- **Format:** the chip's `FMT` pin is fixed low on this board = Philips
+  I2S — exactly what the sketch configures. The solder jumpers don't
+  touch it.
+
+Other I2S DACs (ES9023, UDA1334, MAX98357A amp, ...) work the same way
+with their own pin names.
 
 ## MIDI in (5 pin DIN, 31250 baud)
 

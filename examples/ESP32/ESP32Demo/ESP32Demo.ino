@@ -33,7 +33,7 @@
 // Pin mapping (all free to change, README.md shows the wiring)
 // ---------------------------------------------------------------------
 
-// I2S out (PCM5102A module)
+// I2S out (GY-PCM5102A module: BCK/LCK/DIN, SCK -> GND, see README.md)
 #define I2S_BCLK_PIN 26  // BCK   - bit clock
 #define I2S_LRCK_PIN 25  // LCK   - word select / frame clock
 #define I2S_DOUT_PIN 22  // DIN   - audio data
