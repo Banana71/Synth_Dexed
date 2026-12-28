@@ -30,7 +30,11 @@
 
 #include <stdint.h>
 #include <cstdlib>
+// CMSIS-DSP only exists on the ARM targets (and the host stub build);
+// nothing from it is used anymore, so other platforms (ESP32) skip it
+#if defined(TEENSYDUINO) || defined(__arm__) || defined(ARM_MATH_CM4) || !defined(ARDUINO)
 #include <arm_math.h>
+#endif
 #if defined(TEENSYDUINO)
 #include <Audio.h>
 #endif

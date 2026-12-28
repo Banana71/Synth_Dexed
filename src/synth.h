@@ -60,6 +60,35 @@ inline static T max(const T& a, const T& b) {
 #define SQRT_FUNC sqrtf
 // #define ARM_SQRT_FUNC arm_sqrt_f32 // fast but not as accurate
 
+// platforms without Arduino.h and without CMSIS-DSP (ESP32, other
+// MCUs, host builds outside the python stub tree) need the small
+// Arduino-flavoured helpers the engine uses - keep the definitions
+// weak so a real Arduino.h can coexist (it is included first there)
+#if !defined(TEENSYDUINO) && !defined(__circle__)
+#include <math.h>
+#include <stdlib.h>
+
+#ifndef FRAC_NUM_DEFINED
+#define FRAC_NUM_DEFINED
+typedef float float32_t;
+#endif
+
+#ifndef constrain
+#define constrain(amt, low, high) ((amt) < (low) ? (low) : ((amt) > (high) ? (high) : (amt)))
+#endif
+
+#ifdef ARDUINO
+#include <Arduino.h>
+#else
+#include <time.h>
+static inline uint32_t millis(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+#endif
+#endif
+
 #if defined(__circle__)
 
 #include <circle/timer.h>

@@ -22,11 +22,13 @@
    Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 
 */
-#include <arm_math.h>
 #include <limits.h>
 #include <cstdlib>
 #include <stdint.h>
 #include <unistd.h>
+#if defined(TEENSYDUINO) || defined(__arm__) || defined(ARM_MATH_CM4) || !defined(ARDUINO)
+#include <arm_math.h>
+#endif
 #include "dexed.h"
 #include "synth.h"
 #include "fm_core.h"
