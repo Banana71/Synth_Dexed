@@ -26,7 +26,7 @@
 #include <cstdlib>
 #include <stdint.h>
 #include <unistd.h>
-#if defined(TEENSYDUINO) || defined(__arm__) || defined(ARM_MATH_CM4) || !defined(ARDUINO)
+#if defined(TEENSYDUINO) || !defined(ARDUINO)
 #include <arm_math.h>
 #endif
 #include "dexed.h"
