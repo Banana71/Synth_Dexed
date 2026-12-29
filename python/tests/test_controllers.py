@@ -18,7 +18,7 @@ keeps them independent of the voice's own transpose offset.
 
 import numpy as np
 import pytest
-from synth_dexed import Dexed
+from Synth_Dexed_Demo import Dexed
 
 # A sustained two carrier lead voice (algorithm 4, flat sustain
 # envelopes), used for the level modulation tests: its steady tone

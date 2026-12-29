@@ -33,7 +33,7 @@ Robustness:
 
 import numpy as np
 import pytest
-from synth_dexed import ENGINE_MKI, ENGINE_MSFA, ENGINE_OPL, Dexed
+from Synth_Dexed_Demo import ENGINE_MKI, ENGINE_MSFA, ENGINE_OPL, Dexed
 
 SR = 44100
 CHUNK = 128

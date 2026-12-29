@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from synth_dexed import (
+from Synth_Dexed_Demo import (
     CC_ALL_NOTES_OFF,
     CC_FILTER_CUTOFF,
     CC_FILTER_RESONANCE,
@@ -32,7 +32,7 @@ from synth_dexed import (
     CC_SUSTAIN,
     Dexed,
 )
-from synth_dexed.demo import pack_voice_dump, unpack_voice
+from Synth_Dexed_Demo.demo import pack_voice_dump, unpack_voice
 
 SR = 44100
 CHUNK = 128
@@ -556,7 +556,7 @@ def test_bank_send_and_receive(synth, bank_data):
 
 
 def test_pack_bank_dump_reproduces_the_original_bank(synth, bank_data):
-    from synth_dexed.demo import pack_bank_dump
+    from Synth_Dexed_Demo.demo import pack_bank_dump
 
     voices = [bank_data[6 + v * 128:6 + (v + 1) * 128] for v in range(32)]
     rebuilt = pack_bank_dump(voices)
@@ -617,9 +617,9 @@ DEFAULT_CC_MAP = {
 
 
 def test_cc_defaults(synth):
-    import synth_dexed
+    import Synth_Dexed_Demo
     for name, cc in DEFAULT_CC_MAP.items():
-        assert synth.get_cc_mapping(getattr(synth_dexed, name)) == cc, name
+        assert synth.get_cc_mapping(getattr(Synth_Dexed_Demo, name)) == cc, name
 
 
 def release(synth, chunks=8):

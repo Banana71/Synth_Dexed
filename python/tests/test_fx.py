@@ -11,7 +11,7 @@ state's smoothed level, so limiting only barely engages there.
 import numpy as np
 import pytest
 
-from synth_dexed import Dexed
+from Synth_Dexed_Demo import Dexed
 
 SR = 44100
 CHUNK = 128

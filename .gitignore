@@ -94,3 +94,6 @@ __pycache__/
 *.py[cod]
 .venv/
 
+
+# ---> host test harness / local artifacts (see AGENTS.md)
+.piotest/

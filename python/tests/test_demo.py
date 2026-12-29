@@ -1,6 +1,6 @@
 """Tests for the demo program: direct audio access and output modes.
 
-The demo renders the full ~120 s program by default, so these tests
+The demo renders the full ~3.5 min program by default, so these tests
 use the short "init" section only (plus one bank-voice section).
 """
 
@@ -8,8 +8,8 @@ import io
 import wave
 
 import numpy as np
-from synth_dexed import Dexed
-from synth_dexed.demo import (
+from Synth_Dexed_Demo import Dexed
+from Synth_Dexed_Demo.demo import (
     get_bank,
     load_voice_sysex,
     render_demo,
