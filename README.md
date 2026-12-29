@@ -52,6 +52,69 @@ builds the `SimplePlay` example directly from the library sources:
 To build the other example, set
 `src_dir = examples/SimplePlayAndEngineChange` in `platformio.ini`.
 
+## The demo program (Synth_Dexed_Demo)
+
+`Synth_Dexed_Demo` is a guided tour through the engine: 13 sections, each
+demonstrating one feature, narrated over the debug console - the name of a
+section is printed first, then the section is heard (1 s of silence in
+between; the whole program takes about 3.5 minutes and repeats after a
+reset):
+
+| # | Section | Shows |
+|---|---------|-------|
+| 1 | init | the plain single-operator INIT VOICE |
+| 2 | piano | the DX7 "FM PIANO" patch: arpeggios and chords |
+| 3 | engines | the same phrase on MSFA, MKI and OPL |
+| 4 | filter | cutoff sweep (integer Q24 fixed point PluginFx) |
+| 5 | compressor | the Q24 compressor, same chords off and on |
+| 6 | output_stage | the DX7 voice DAC quantization (the same phrase twice: with and without) |
+| 7 | velocity | dense chord walls at velocity 127, output stage and compressor A/B'd |
+| 8 | portamento | glide off / continuous / glissando (quantized) |
+| 9 | controllers | pitch bend, sustain, transpose, modwheel, aftertouch |
+| 10 | polyphony | stacking voices until max notes or CPU > 100% |
+| 11 | waveforms | the eight TX81Z shapes plus an uploaded square table |
+| 12 | mono | legato vs. poly attacks, keyup fallback, mono glide |
+| 13 | unison | 1 / 2 / 4 / 8 detuned voices per note |
+
+The program itself is defined once in `tools/gen_demo_program.py` and
+generated into `examples/common/demo_program.h` (C++ player:
+`examples/common/SynthDexedDemo.h`) and `python/Synth_Dexed_Demo/demo_program.py`
+(python renderer: `python/Synth_Dexed_Demo/demo.py`), so every platform plays
+and prints the identical program. After changing the program run
+`python3 tools/gen_demo_program.py` and commit the generated files.
+
+### Teensy 3.5/3.6/4.0/4.1 (audio shield, SGTL5000)
+
+    cd examples/Teensy/Synth_Dexed_Demo
+    pio run -e teensy41 -t upload   # or teensy35 / teensy36 / teensy40
+    pio device monitor              # 115200 baud - the section narration
+
+### ESP32 (GY-PCM5102A I2S DAC)
+
+    cd examples/ESP32/Synth_Dexed_Demo
+    pio run -t upload               # wiring: see the README next to the sketch
+    pio device monitor              # 115200 baud
+
+### Raspberry Pi Pico / Pico 2 (GY-PCM5102A I2S DAC)
+
+    cd examples/Pico/Synth_Dexed_Demo
+    pio run -e rpipico2 -t upload   # or -e rpipico for the RP2040; hold
+                                    # BOOTSEL while plugging in
+    pio device monitor              # 115200 baud
+
+### Python (plays via PyAudio, or renders a WAV)
+
+    cd python
+    pip install -e .[dev]
+    python -m Synth_Dexed_Demo.demo                     # plays via PyAudio
+    python -m Synth_Dexed_Demo.demo --section piano     # one section only
+    python -m Synth_Dexed_Demo.demo --wav out.wav       # render to a WAV
+                                                        # instead of playing
+
+The bank voices come from `patches/RitCh1.syx`. On the firmware side they are
+embedded (`examples/common/demo_voice_bank.h`); the python demo reads the
+file and loads every voice through the central MIDI dispatcher.
+
 ## Python bindings
 
 A pybind11-based Python package lives in `python/`. It runs the same
@@ -60,9 +123,9 @@ playback:
 
     cd python
     pip install -e .[dev]
-    python -m synth_dexed.demo            # renders demo.wav (~195 s)
+    python -m Synth_Dexed_Demo.demo            # plays the demo program
 
-See `python/synth_dexed/demo.py` for a tour of the API and
+See `python/Synth_Dexed_Demo/demo.py` for a tour of the API and
 [docs/API.md](docs/API.md) for the full API reference (C++ and
 Python). [docs/FORMATS.md](docs/FORMATS.md) explains the data formats
 (VCED, VMEM/VBD, SDEX, `.syx` files).
