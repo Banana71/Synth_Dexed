@@ -57,6 +57,8 @@ static const uint16_t CHUNK = 128;
 
 static uint16_t testsRun = 0;
 static uint16_t testsFailed = 0;
+static const char *failedNames[48];
+static uint16_t failedCount = 0;
 
 static void group(const char *name) {
   Serial.println();
@@ -72,6 +74,8 @@ static void expect(bool ok, const char *what) {
     Serial.println(what);
   } else {
     testsFailed++;
+    if (failedCount < sizeof(failedNames) / sizeof(failedNames[0]))
+      failedNames[failedCount++] = what;
     Serial.print("  FAIL  ");
     Serial.println(what);
   }
@@ -84,6 +88,8 @@ static void expectEq(int32_t got, int32_t want, const char *what) {
     Serial.println(what);
   } else {
     testsFailed++;
+    if (failedCount < sizeof(failedNames) / sizeof(failedNames[0]))
+      failedNames[failedCount++] = what;
     Serial.print("  FAIL  ");
     Serial.print(what);
     Serial.print("  (got ");
@@ -211,10 +217,8 @@ static void unpackVoice(const uint8_t *packed, uint8_t *voice /* 155 */) {
   voice[142] = (packed[116] & 0x0e) >> 1;   // LFO waveform
   voice[143] = (packed[116] & 0x70) >> 4;   // LFO pitch mod sens
   voice[144] = packed[117];                 // transpose
-  // bytes 145..154 are the name (spaces in the bank), 155 is not part
-  // of the VCED block
-  for (int i = 145; i < 155; i++)
-    voice[i] = 32;  // the test bank carries space-padded names
+  memcpy(voice + 145, packed + 118, 10);    // voice name
+  // byte 155 (operator enable) is not part of the VCED block
 }
 
 // build a 163-byte 1-voice bulk dump (VCED) from a packed bank voice
@@ -645,6 +649,12 @@ static void testPortamento(void) {
 static void testFx(void) {
   group("fx");
 
+  // a fresh engine instance, exactly like the python fixture (fresh
+  // Dexed per test): the wall onset peak depends on the operator phase
+  // history of the voices, and the main synth has played ~100 notes by
+  // the time this group runs
+  static DexedPico *fx = new DexedPico(16, SR);
+
   static uint8_t fmpiano[156] = {
       95, 29, 20, 50, 99, 95, 0, 0, 41, 0, 19, 0, 0, 3, 0, 6, 79, 0, 1, 0, 14,
       95, 20, 20, 50, 99, 95, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 99, 0, 1, 0, 0,
@@ -655,46 +665,54 @@ static void testFx(void) {
       94, 67, 95, 60, 50, 50, 50, 50, 4, 6, 0, 34, 33, 0, 0, 0, 4, 3, 24,
       70, 77, 45, 80, 73, 65, 78, 79, 0, 0, 0x3f};
 
-  freshSynth();
-  synth.setCompressor(true);
-  expectEq(synth.getCompressor(), 1, "compressor on by default");
-  expectEq(synth.getOutputStage(), 1, "output stage on by default");
-  expect(synth.getCompressorPreGain_dB() > 10.0f &&
-             synth.getCompressorPreGain_dB() < 11.0f,
+  expectEq(fx->getCompressor(), 1, "compressor on by default");
+  expectEq(fx->getOutputStage(), 1, "output stage on by default");
+  expect(fx->getCompressorPreGain_dB() > 10.0f &&
+             fx->getCompressorPreGain_dB() < 11.0f,
          "compressor pre-gain default 10.5 dB");
-  expect(synth.getCompressorThresh_dBFS() > -21.0f &&
-             synth.getCompressorThresh_dBFS() < -19.0f,
+  expect(fx->getCompressorThresh_dBFS() > -21.0f &&
+             fx->getCompressorThresh_dBFS() < -19.0f,
          "compressor threshold default -20 dBFS");
-  expect(synth.getCompressionRatio() > 7.9f &&
-             synth.getCompressionRatio() < 8.1f,
+  expect(fx->getCompressionRatio() > 7.9f && fx->getCompressionRatio() < 8.1f,
          "compressor ratio default 8:1");
 
   // limiter loudness: the 16 voice wall is lifted clearly above the
   // raw engine mix but does not hammer the int16 ceiling
   static int16_t audio[SR];  // 1 s
-  synth.loadVoiceParameters(fmpiano);
-  renderSilent(CHUNK);  // consume the pending voice refresh
+  fx->loadVoiceParameters(fmpiano);
+  static int16_t refresh[CHUNK];
+  fx->getSamples(refresh, CHUNK);  // consume the pending voice refresh
 
   for (uint8_t p = 36; p < 84; p++)
-    synth.keydown(p, 127);
-  uint32_t n = renderInto(1.0f, audio, SR);
+    fx->keydown(p, 127);
+  uint32_t n = 0;
+  while (n < SR) {
+    uint16_t c = (SR - n > CHUNK) ? CHUNK : (uint16_t)(SR - n);
+    fx->getSamples(audio + n, c);
+    n += c;
+  }
   float loudPeak = peakOf(audio, n);
   int sat = 0;
   for (uint32_t i = 0; i < n; i++)
     if (audio[i] >= 32767 || audio[i] <= -32768)
       sat++;
   for (uint8_t p = 36; p < 84; p++)
-    synth.keyup(p);
-  renderSilently(0.3f);
+    fx->keyup(p);
+  for (int i = 0; i < 40; i++)
+    fx->getSamples(refresh, CHUNK);
 
-  synth.setCompressor(false);
+  fx->setCompressor(false);
   for (uint8_t p = 36; p < 84; p++)
-    synth.keydown(p, 127);
-  n = renderInto(1.0f, audio, SR);
+    fx->keydown(p, 127);
+  n = 0;
+  while (n < SR) {
+    uint16_t c = (SR - n > CHUNK) ? CHUNK : (uint16_t)(SR - n);
+    fx->getSamples(audio + n, c);
+    n += c;
+  }
   float rawPeak = peakOf(audio, n);
   for (uint8_t p = 36; p < 84; p++)
-    synth.keyup(p);
-  renderSilently(0.3f);
+    fx->keyup(p);
 
   Serial.print("        wall peak with fx ");
   Serial.print(loudPeak, 0);
@@ -707,8 +725,6 @@ static void testFx(void) {
          "wall lifted close to, not into, full scale");
   expectEq(sat, 0, "ceiling never hammered");
   expect(loudPeak > 1.05f * rawPeak, "fx lift clearly above the raw mix");
-
-  freshSynth();
 }
 
 // ---------------------------------------------------------------------
@@ -739,6 +755,12 @@ void setup() {
   } else {
     Serial.println();
     Serial.println("  - FAILURES PRESENT");
+    Serial.print(failedCount);
+    Serial.println(" failed check(s):" );
+    for (uint16_t i = 0; i < failedCount; i++) {
+      Serial.print("  - ");
+      Serial.println(failedNames[i]);
+    }
   }
   Serial.println("(idle now - reset the board to run the suite again)");
 }
