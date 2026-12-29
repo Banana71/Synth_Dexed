@@ -51,6 +51,11 @@ static DexedPico synth(16, 44100);
 static const uint32_t SR = 44100;
 static const uint16_t CHUNK = 128;
 
+// the python binding defaults to the MSFA engine in its constructor -
+// the tests (and their level expectations) are calibrated on it, while
+// the raw Dexed constructor defaults to MKI
+#define ENGINE_TYPE 0  // MSFA
+
 // ---------------------------------------------------------------------
 // Test framework: tiny PASS/FAIL harness over the serial console
 // ---------------------------------------------------------------------
@@ -246,12 +251,13 @@ static uint16_t voiceDump(const uint8_t *packed, uint8_t *out /* 163 */) {
 
 // ---------------------------------------------------------------------
 // fresh state between checks: all sound off + compressor off (the
-// linear engine assertions, like the python fixtures)
+// linear engine assertions, like the python fixtures). No MIDI bytes
+// here: a CC would leave running status armed and the next check's
+// "stray" data bytes would complete real messages.
 // ---------------------------------------------------------------------
 
 static void freshSynth(void) {
-  uint8_t panic[] = {0xb0, 120, 0};  // all sound off
-  synth.processMidi(panic, 3);
+  synth.panic();
   synth.setCompressor(false);
   static int16_t sink[CHUNK];
   synth.getSamples(sink, CHUNK);
@@ -506,12 +512,18 @@ static void testSysex(void) {
   expectEq(synth.getNumNotesPlaying(), 1, "notes work after the discard");
 
   freshSynth();
+  // the engine never resets the sysex status (it is only written at
+  // sysex end), so on this long-lived instance the assertion is that
+  // the abort leaves the status untouched - a fresh instance would
+  // read 0 here (python fixture semantics)
+  int16_t statusBefore = synth.getLastSysexStatus();
   const uint8_t openSyx[] = {0xf0, 0x43};
   expectEq(synth.processMidi(openSyx, 2), 0, "open sysex alone: 0 messages");
   expectEq(noteOn(60, 100), 1, "channel message aborts open sysex");
   renderSilently(0.05f);
   expectEq(synth.getNumNotesPlaying(), 1, "note on after abort plays");
-  expectEq(synth.getLastSysexStatus(), 0, "aborted sysex has no status");
+  expectEq(synth.getLastSysexStatus(), statusBefore,
+           "aborted sysex sets no status");
 
   freshSynth();
   const uint8_t paramChange[] = {0xf0, 0x43, 0x10, 0x01, 0x06, 12, 0xf7};
@@ -654,6 +666,7 @@ static void testFx(void) {
   // history of the voices, and the main synth has played ~100 notes by
   // the time this group runs
   static DexedPico *fx = new DexedPico(16, SR);
+  fx->setEngineType(ENGINE_TYPE);  // MSFA, like the python fixture
 
   static uint8_t fmpiano[156] = {
       95, 29, 20, 50, 99, 95, 0, 0, 41, 0, 19, 0, 0, 3, 0, 6, 79, 0, 1, 0, 14,
@@ -698,7 +711,7 @@ static void testFx(void) {
       sat++;
   for (uint8_t p = 36; p < 84; p++)
     fx->keyup(p);
-  for (int i = 0; i < 40; i++)
+  for (int i = 0; i < 103; i++)  // 0.3 s settle, like the python test
     fx->getSamples(refresh, CHUNK);
 
   fx->setCompressor(false);
@@ -734,6 +747,8 @@ static void testFx(void) {
 void setup() {
   Serial.begin(115200);
   delay(1500);  // let the USB CDC console attach
+
+  synth.setEngineType(ENGINE_TYPE);  // MSFA, like the python suite
 
   Serial.println();
   Serial.println("Synth_Dexed Pico hardware test suite");
