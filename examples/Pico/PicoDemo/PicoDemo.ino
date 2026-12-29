@@ -783,14 +783,19 @@ void setup() {
 void loop() {
   // demo program scheduler (non-blocking)
   if (!programDone && eventIdx < eventCount) {
-    uint32_t now = millis() - programStart;
-    while (eventIdx < eventCount && events[eventIdx].t_ms <= now) {
-      events[eventIdx].fn();
-      eventIdx++;
-    }
-    if (eventIdx >= eventCount) {
-      programDone = true;
-      Serial.println("program done - reset the board to play it again");
+    // signed difference: during the 800 ms lead-in programStart is in
+    // the future and the unsigned subtraction would wrap around to a
+    // huge value, firing the whole program at once
+    const int32_t now = (int32_t)(millis() - programStart);
+    if (now >= 0) {
+      while (eventIdx < eventCount && events[eventIdx].t_ms <= (uint32_t)now) {
+        events[eventIdx].fn();
+        eventIdx++;
+      }
+      if (eventIdx >= eventCount) {
+        programDone = true;
+        Serial.println("program done - reset the board to play it again");
+      }
     }
   }
 
