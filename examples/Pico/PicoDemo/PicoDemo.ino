@@ -53,7 +53,8 @@
 #define MIDI_BAUD 31250
 
 // onboard LED blinks on received MIDI bytes (GPIO 25 on Pico + Pico 2)
-#define LED_PIN LED_BUILTIN
+#define LED_PIN 25  // PIN_LED of both boards (LED_BUILTIN is not defined
+                    // by the rpipico2 variant)
 
 #define SAMPLE_RATE 44100
 #define RENDER_CHUNK 128  // samples per audio chunk (~2.9 ms)
@@ -708,9 +709,10 @@ static void initI2S(void) {
   i2s.setBitsPerSample(16);
 
   if (!i2s.begin(SAMPLE_RATE)) {
-    Serial.println("i2s begin failed");
+    Serial.println("i2s begin FAILED - no audio");
     return;
   }
+  Serial.println("      i2s running");
   audioRunning = true;
 }
 
@@ -813,27 +815,42 @@ static void serveMidi(void) {
 // ---------------------------------------------------------------------
 
 void setup() {
-  Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
-  digitalWrite(LED_PIN, LOW);
+  digitalWrite(LED_PIN, HIGH);  // boot light: off again after setup
 
+  Serial.begin(115200);
+  // USB attach window: without it the console misses the boot messages
+  // (the pio monitor may need a moment to (re)attach after the reset)
+  for (int i = 0; i < 30; i++) {
+    Serial.print(".");
+    delay(100);
+  }
   Serial.println();
   Serial.println("Synth_Dexed Pico demo (python demo program)");
+#if defined(PICO_RP2350A)
+  Serial.println("board: RP2350");
+#else
+  Serial.println("board: RP2040");
+#endif
 
-  // MIDI DIN in: 31250 baud, RX only
+  Serial.println("[1/5] serial1 (MIDI in, 31250 baud on GPIO 1) ...");
   Serial1.setRX(MIDI_RX_PIN);
   Serial1.begin(MIDI_BAUD);
   pinMode(MIDI_RX_PIN, INPUT_PULLUP);  // 6N138 open collector output
 
+  Serial.println("[2/5] engine (MSFA) ...");
   dexed.setEngineType(ENGINE_TYPE);
 
+  Serial.println("[3/5] i2s (PIO, BCK 8 / LCK 9 / DIN 7) ...");
   initI2S();
 
+  Serial.println("[4/5] demo program events ...");
   buildProgram();
 
-  Serial.printf("engine %d, %d Hz, %d voices, %u program events\n",
-                ENGINE_TYPE, SAMPLE_RATE, MAX_NOTES, (unsigned)eventCount);
-  Serial.println("running the demo program, then live MIDI ...");
+  Serial.print("[5/5] starting: ");
+  Serial.print(eventCount);
+  Serial.println(" events");
+  digitalWrite(LED_PIN, LOW);
 
   programStart = millis() + 800;  // short silence before the program
 }
@@ -852,6 +869,18 @@ void loop() {
       programDone = true;
       Serial.println("program done - live MIDI on the DIN input");
     }
+  } else if (eventIdx >= eventCount && !programDone) {
+    programDone = true;
+  }
+
+  // heartbeat: one short blink per second (during AND after the
+  // program) - if this stops, the sketch is dead
+  static uint32_t lastBlink = 0;
+  if (millis() - lastBlink >= 1000) {
+    lastBlink = millis();
+    digitalWrite(LED_PIN, HIGH);
+    if (!ledOffAt)
+      ledOffAt = millis() + 40;
   }
 
   if (ledOffAt && millis() > ledOffAt) {
