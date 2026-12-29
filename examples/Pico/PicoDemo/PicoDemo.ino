@@ -168,7 +168,9 @@ struct DemoEvent {
   std::function<void()> fn;
 };
 
-static DemoEvent events[400];
+// the full program needs ~660 events; addEvent() reports an overflow
+// on the console instead of silently dropping
+static DemoEvent events[768];
 static size_t eventCount = 0;
 static size_t eventIdx = 0;
 static uint32_t programStart = 0;
@@ -248,11 +250,13 @@ static void ev_enable_amp_mod(void) {
 }
 
 static void addEvent(uint32_t t_ms, std::function<void()> fn) {
-  if (eventCount < sizeof(events) / sizeof(events[0])) {
-    events[eventCount].t_ms = t_ms;
-    events[eventCount].fn = fn;
-    eventCount++;
+  if (eventCount >= sizeof(events) / sizeof(events[0])) {
+    Serial.println("program overflow: event list too small!");
+    return;
   }
+  events[eventCount].t_ms = t_ms;
+  events[eventCount].fn = fn;
+  eventCount++;
 }
 
 // ---------------------------------------------------------------------
@@ -813,6 +817,9 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
 
+  Serial.println();
+  Serial.println("Synth_Dexed Pico demo (python demo program)");
+
   // MIDI DIN in: 31250 baud, RX only
   Serial1.setRX(MIDI_RX_PIN);
   Serial1.begin(MIDI_BAUD);
@@ -824,8 +831,6 @@ void setup() {
 
   buildProgram();
 
-  Serial.println();
-  Serial.println("Synth_Dexed Pico demo (python demo program)");
   Serial.printf("engine %d, %d Hz, %d voices, %u program events\n",
                 ENGINE_TYPE, SAMPLE_RATE, MAX_NOTES, (unsigned)eventCount);
   Serial.println("running the demo program, then live MIDI ...");
