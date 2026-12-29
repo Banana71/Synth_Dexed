@@ -258,14 +258,17 @@ static size_t eventIdx = 0;
 static uint32_t programStart = 0;
 static bool programDone = false;
 
-static uint32_t progT;  // section-relative cursor while building
+static uint32_t secBase;  // absolute program time where the current
+                          // section starts
+static uint32_t progT;    // section-relative cursor while building
+                          // (events hang at secBase + progT + t_rel)
 
 static void addEvent(uint32_t t_rel_ms, std::function<void()> fn) {
   if (eventCount >= sizeof(events) / sizeof(events[0])) {
     Serial.println("program overflow: event list too small!");
     return;
   }
-  events[eventCount].t_ms = progT + t_rel_ms;
+  events[eventCount].t_ms = secBase + progT + t_rel_ms;
   events[eventCount].fn = fn;
   eventCount++;
 }
@@ -328,7 +331,7 @@ static void sec_init(void) {
   const uint32_t step = 420;
   for (uint8_t i = 0; i < 8; i++)
     on(i * step, motif[i], (uint32_t)(step * 0.9f));
-  progT += 8 * step + 2000;
+  secBase += 8 * step + 2000;
 }
 
 static void sec_piano(void) {
@@ -343,7 +346,7 @@ static void sec_piano(void) {
   const uint8_t chord[] = {48, 55, 60, 64};
   for (uint8_t i = 0; i < 4; i++)
     on(5600, chord[i], 2400);
-  progT += 10000;
+  secBase += 10000;
 }
 
 static void sec_engine(const char *name, uint8_t engineId,
@@ -357,7 +360,7 @@ static void sec_engine(const char *name, uint8_t engineId,
   const uint32_t step = 350;
   for (uint8_t i = 0; i < 6; i++)
     on(i * step, phrase[i], (uint32_t)(step * 1.8f));  // overlapping notes
-  progT += 6 * step + 2000;
+  secBase += 6 * step + 2000;
 }
 
 static void sec_filter(void) {
@@ -380,7 +383,7 @@ static void sec_filter(void) {
     dexed.setFilterCutoff(1.0f);
     dexed.setFilterResonance(0.0f);
   });
-  progT += 8200;
+  secBase += 8200;
 }
 
 static void sec_compressor(void) {
@@ -395,7 +398,7 @@ static void sec_compressor(void) {
       on(t, chord[i], 280);
   }
   addEvent(3100, []() { dexed.setCompressor(true); });
-  progT += 7000;
+  secBase += 7000;
 }
 
 static void sec_output_stage(void) {
@@ -412,9 +415,9 @@ static void sec_output_stage(void) {
     addEvent(350, [state]() { dexed.setOutputStage(state); });
     for (uint8_t i = 0; i < 5; i++)
       on(700 + i * step, phrase[i], dur, 50);
-    progT += item;
+    secBase += item;
   }
-  progT += 1000;
+  secBase += 1000;
 }
 
 static void sec_velocity(void) {
@@ -435,7 +438,7 @@ static void sec_velocity(void) {
       on(600 + i * 0, low[i], 1600, 127);              // low wall at once
     for (uint8_t i = 0; i < 8; i++)
       on(600 + 1800 + i * 120, high[i], 1000, 127);    // rolling high wall
-    progT += 5200;  // phase + a full second of silence to separate them
+    secBase += 5200;  // phase + a full second of silence to separate them
   }
 
   // final: the maximum case - 16 voices at once, velocity 127
@@ -444,9 +447,9 @@ static void sec_velocity(void) {
                              68, 72, 76, 80, 84, 88, 92, 96};
   for (uint8_t i = 0; i < 16; i++)
     on(i * 20, chord16[i], 2200, 127);
-  progT += 3200;
+  secBase += 3200;
   addEvent(0, []() { dexed.setGain(1.0f); });  // reset for the next sections
-  progT += 800;
+  secBase += 800;
 }
 
 static void sec_portamento(void) {
@@ -466,10 +469,10 @@ static void sec_portamento(void) {
     const uint8_t mode = passes[pass][0], gliss = passes[pass][1],
                   ptime = passes[pass][2];
     addEvent(0, [mode, gliss, ptime]() { dexed.setPortamento(mode, gliss, ptime); });
-    progT += 600;
+    secBase += 600;
     for (uint8_t i = 0; i < 4; i++)
       on(i * step, phrase[i], (uint32_t)(step * 0.85f), 90);
-    progT += 4 * step + 1000;
+    secBase += 4 * step + 1000;
   }
 }
 
@@ -488,14 +491,14 @@ static void sec_controllers(void) {
   ramp(600, 2000, [](float v) { dexed.setPitchbend((int16_t)v); }, 0, -8192);
   ramp(2000, 3400, [](float v) { dexed.setPitchbend((int16_t)v); }, -8192, 8191);
   ramp(3400, 4200, [](float v) { dexed.setPitchbend((int16_t)v); }, 8191, 0);
-  progT += 5000;
+  secBase += 5000;
 
   // 2) sustain pedal: key up while pedal is down keeps the note
   addEvent(0, []() { dexed.setSustain(true); });
   on(200, 64, 800);
   on(2400, 67, 800);  // second note on top while the first still sustains
   addEvent(3400, []() { dexed.setSustain(false); });
-  progT += 4400;
+  secBase += 4400;
 
   // 3) transpose: +12 semitones, motif, then back
   addEvent(0, []() { dexed.setTranspose(36); });  // +12
@@ -505,7 +508,7 @@ static void sec_controllers(void) {
       on(200 + i * 400, motif[i], 360);
   }
   addEvent(2200, []() { dexed.setTranspose(24); });  // back to normal
-  progT += 3000;
+  secBase += 3000;
 
   // 4) mod wheel and aftertouch on the FM piano: the mod wheel first
   //    tremolos the level (amp target), then bends it (pitch target,
@@ -530,7 +533,7 @@ static void sec_controllers(void) {
     });
     on(strikes[i] + 400, 60, 900, 100);
   }
-  progT += 5800;
+  secBase += 5800;
   // pitch: the same strikes with a growing vibrato
   addEvent(0, []() { dexed.setMWController(99, 1, 0); });  // pitch
   for (uint8_t i = 0; i < 4; i++) {
@@ -541,7 +544,7 @@ static void sec_controllers(void) {
     });
     on(strikes[i] + 400, 60, 900, 100);
   }
-  progT += 5200;
+  secBase += 5200;
   // aftertouch: amp again, growing over four strikes
   addEvent(0, []() { dexed.setATController(99, 2, 0); });  // amp
   for (uint8_t i = 0; i < 4; i++) {
@@ -552,12 +555,12 @@ static void sec_controllers(void) {
     });
     on(strikes[i] + 400, 60, 900, 100);
   }
-  progT += 5000;
+  secBase += 5000;
   addEvent(0, []() {
     dexed.setModWheel(0);
     dexed.ControllersRefresh();
   });
-  progT += 400;
+  secBase += 400;
 }
 
 static void sec_waveforms(void) {
@@ -575,26 +578,26 @@ static void sec_waveforms(void) {
       for (uint8_t op = 0; op < 6; op++)
         dexed.setWaveform(op, wf);
     });
-    progT += 400;
+    secBase += 400;
     on(0, 60, dur, 80);
     on(500, 64, dur - 500, 80);
-    progT += dur + gap;
+    secBase += dur + gap;
   }
   // custom table (square) on all operators
   addEvent(0, []() {
     for (uint8_t op = 0; op < 6; op++)
       dexed.setCustomWave(op, kSquareQ30);
   });
-  progT += 400;
+  secBase += 400;
   on(0, 60, dur, 80);
   on(500, 64, dur - 500, 80);
-  progT += dur + gap;
+  secBase += dur + gap;
   // back to plain sines for the sections that follow
   addEvent(0, []() {
     for (uint8_t op = 0; op < 6; op++)
       dexed.setWaveform(op, 0);
   });
-  progT += 400;
+  secBase += 400;
 }
 
 static void sec_mono(void) {
@@ -610,41 +613,41 @@ static void sec_mono(void) {
   on(0, 60, 1000);
   on(700, 64, 1000);
   on(1600, 67, 1000);
-  progT += 3200;
+  secBase += 3200;
 
   // 2) monophonic legato: the same phrase - a new note overtakes the
   //    running voice and inherits its envelope level (no re-attack)
   addEvent(0, []() { dexed.setMonoMode(true); });
-  progT += 400;
+  secBase += 400;
   on(0, 60, 1000);
   on(700, 64, 1000);
   on(1600, 67, 1000);
-  progT += 2800;
+  secBase += 2800;
 
   // 3) detached mono notes: previous key released before the next
   //    strike, so every note gets its full attack again
   on(0, 60, 800);
   on(1100, 64, 800);
   on(2200, 67, 800);
-  progT += 3400;
+  secBase += 3400;
 
   // 4) keyup fallback: hold 60, add 64 (legato up), release 64 -
   //    the voice falls back to 60 without a re-attack
   on(0, 60, 2200);
   on(700, 64, 1200);
-  progT += 2800;
+  secBase += 2800;
 
   // 5) mono lead with portamento: the glide follows the legato notes
   addEvent(0, []() { dexed.setPortamento(1, 0, 70); });
-  progT += 400;
+  secBase += 400;
   on(0, 48, 1200);
   on(800, 55, 1200);
   on(1600, 60, 1200);
-  progT += 2800;
+  secBase += 2800;
 
   addEvent(0, []() { dexed.setMonoMode(false); });
   addEvent(0, []() { dexed.setPortamento(0, 0, 0); });
-  progT += 400;
+  secBase += 400;
 }
 
 static void sec_unison(void) {
@@ -660,19 +663,19 @@ static void sec_unison(void) {
   for (uint8_t pass = 0; pass < 4; pass++) {
     const uint8_t n = counts[pass];
     addEvent(0, [n]() { dexed.setUnison(n); });
-    progT += 400;
+    secBase += 400;
     on(0, 60, 1000, 110);
     on(1200, 67, 1000, 110);
-    progT += 3200;
+    secBase += 3200;
   }
   // wide custom spread
   addEvent(0, [wide]() { dexed.setUnison(8, wide); });
-  progT += 400;
+  secBase += 400;
   on(0, 60, 1000, 110);
   on(1200, 67, 1000, 110);
-  progT += 3200;
+  secBase += 3200;
   addEvent(0, []() { dexed.setUnison(1); });
-  progT += 1000;
+  secBase += 1000;
 }
 
 static void buildProgram(void) {
@@ -688,7 +691,7 @@ static void buildProgram(void) {
   sec_filter();
   sec_compressor();
   addEvent(0, []() { dexed.setCompressor(false); });
-  progT += 100;
+  secBase += 100;
   sec_output_stage();
   sec_velocity();
   sec_portamento();
@@ -698,7 +701,7 @@ static void buildProgram(void) {
   sec_unison();
 
   // final silence so the last release tail fades before the sketch idles
-  progT += 1500;
+  secBase += 1500;
 }
 
 // ---------------------------------------------------------------------
