@@ -143,9 +143,10 @@ static void unpackVoice(const uint8_t *packed, uint8_t *voice /* 155 */) {
 }
 
 // load one bank voice by feeding a 1-voice bulk dump (VCED) through
-// the central dispatcher - demo.py load_voice_sysex(); the optional
-// render consumes the pending voice refresh (prepare_bank_voice())
-static void loadBankVoiceSysEx(const uint8_t *packed, bool settle) {
+// the central dispatcher - demo.py load_voice_sysex(). No rendering
+// here: the audio pump on core 1 owns the engine, its next chunk
+// consumes the pending voice refresh.
+static void loadBankVoiceSysEx(const uint8_t *packed) {
   static uint8_t dump[163];
   unpackVoice(packed, dump + 6);
   dump[0] = 0xf0;
@@ -160,11 +161,6 @@ static void loadBankVoiceSysEx(const uint8_t *packed, bool settle) {
   dump[161] = (uint8_t)(sum & 0x7f);
   dump[162] = 0xf7;
   dexed.processMidi(dump, 163);
-  if (settle) {
-    // prepare_bank_voice(): consume the refresh while no key is held
-    static int16_t sink[RENDER_CHUNK];
-    dexed.getSamples(sink, RENDER_CHUNK);
-  }
 }
 
 // ---------------------------------------------------------------------
@@ -280,14 +276,15 @@ static void on(uint32_t t_rel, uint8_t pitch, uint32_t dur, uint8_t vel = 100) {
   addEvent(t_rel + dur, [pitch]() { dexed.keyup(pitch); });
 }
 
-// demo.py prepare_voice(): load a patch, consume the pending refresh
+// demo.py prepare_voice(): load a patch. The pending voice refresh is
+// consumed by the audio pump's next chunk (within ~2.9 ms) - the first
+// note of a section comes >= 300 ms later, so the attack is safe.
+// NEVER call getSamples() here: the pump on core 1 is the only renderer.
 static void prepareVoice(const uint8_t *packedBankVoice) {
   if (packedBankVoice == nullptr)
     dexed.loadInitVoice();
   else
-    loadBankVoiceSysEx(packedBankVoice, false);
-  static int16_t sink[RENDER_CHUNK];
-  dexed.getSamples(sink, RENDER_CHUNK);
+    loadBankVoiceSysEx(packedBankVoice);
 }
 
 // demo.py ramp(): cosine eased parameter ramp as event steps
@@ -304,8 +301,21 @@ static void ramp(uint32_t t0, uint32_t t1, std::function<void(float)> fn,
 // The sections (demo.py sec_*, in SECTION_ORDER)
 // ---------------------------------------------------------------------
 
+// runtime section log: prints when the section actually starts, with
+// the elapsed program time - shows whether the event pacing is real
+// time (compare against the planned durations)
+static void logSection(const char *name) {
+  addEvent(0, [name]() {
+    Serial.print("[");
+    Serial.print((millis() - programStart) / 1000.0f, 1);
+    Serial.print(" s] ");
+    Serial.println(name);
+  });
+}
+
+
 static void sec_init(void) {
-  Serial.println("  1. init voice (single operator sine)");
+  logSection("  1. init voice (single operator sine)");
   dexed.setEngineType(0);  // MSFA
   dexed.setGain(1.0f);
   dexed.setCompressor(false);
@@ -322,7 +332,7 @@ static void sec_init(void) {
 }
 
 static void sec_piano(void) {
-  Serial.println("  2. FM piano, melody + chord");
+  logSection("  2. FM piano, melody + chord");
   prepareVoice(FM_PIANO);
 
   progT = 300;
@@ -338,9 +348,7 @@ static void sec_piano(void) {
 
 static void sec_engine(const char *name, uint8_t engineId,
                        const uint8_t *packedVoice) {
-  Serial.print("  3. engine ");
-  Serial.print(name);
-  Serial.println(" (voice 'FM-Rhodes')");
+  { static char title[48]; snprintf(title, sizeof(title), "  3. engine %s (voice 'FM-Rhodes')", name); logSection(title); }
   dexed.setEngineType(engineId);
   prepareVoice(packedVoice);
 
@@ -353,7 +361,7 @@ static void sec_engine(const char *name, uint8_t engineId,
 }
 
 static void sec_filter(void) {
-  Serial.println("  4. filter sweep (resonance 0.65)");
+  logSection("  4. filter sweep (resonance 0.65)");
   dexed.setEngineType(0);  // MSFA
   prepareVoice(ritch1_6);  // Leadharp
   dexed.setFilterResonance(0.65f);
@@ -376,7 +384,7 @@ static void sec_filter(void) {
 }
 
 static void sec_compressor(void) {
-  Serial.println("  5. compressor A/B (off -> on)");
+  logSection("  5. compressor A/B (off -> on)");
   prepareVoice(ritch1_29);  // STRINGS M2
 
   progT = 300;
@@ -391,7 +399,7 @@ static void sec_compressor(void) {
 }
 
 static void sec_output_stage(void) {
-  Serial.println("  6. DX7 output stage A/B (off on off on)");
+  logSection("  6. DX7 output stage A/B (off on off on)");
   dexed.setCompressor(false);
   dexed.setOutputStage(false);
   prepareVoice(ritch1_27);  // St Pad 4c
@@ -410,7 +418,7 @@ static void sec_output_stage(void) {
 }
 
 static void sec_velocity(void) {
-  Serial.println("  7. velocity 127 walls (output stage off / on / 16 voices)");
+  logSection("  7. velocity 127 walls (output stage off / on / 16 voices)");
   dexed.setCompressor(false);
   dexed.setOutputStage(false);
   dexed.setPortamento(0, 0, 0);
@@ -442,7 +450,7 @@ static void sec_velocity(void) {
 }
 
 static void sec_portamento(void) {
-  Serial.println("  8. portamento off / glide / glissando");
+  logSection("  8. portamento off / glide / glissando");
   dexed.setCompressor(false);
   dexed.setOutputStage(false);
   dexed.setPortamento(0, 0, 0);  // off
@@ -466,7 +474,7 @@ static void sec_portamento(void) {
 }
 
 static void sec_controllers(void) {
-  Serial.println("  9. controllers: bend, pedal, transpose, modwheel, aftertouch");
+  logSection("  9. controllers: bend, pedal, transpose, modwheel, aftertouch");
   dexed.setCompressor(false);
   dexed.setOutputStage(false);
   dexed.setPortamento(0, 0, 0);  // the portamento section leaves it on
@@ -510,9 +518,7 @@ static void sec_controllers(void) {
   addEvent(0, []() {
     dexed.setVoiceDataElement(119, 3);  // op1 amp mod sensitivity
     dexed.setVoiceDataElement(14, 3);   // op6 amp mod sensitivity
-    dexed.doRefreshVoice();
-    static int16_t sink[RENDER_CHUNK];
-    dexed.getSamples(sink, RENDER_CHUNK);  // consume the pending refresh
+    dexed.doRefreshVoice();             // consumed by the audio pump
   });
   static const uint32_t strikes[] = {0, 1200, 2400, 3600};
   // amp: the depth grows over four fresh strikes
@@ -555,7 +561,7 @@ static void sec_controllers(void) {
 }
 
 static void sec_waveforms(void) {
-  Serial.println("  10. TX81Z waveforms: sine / sin^2 / half / even / custom square");
+  logSection("  10. TX81Z waveforms: sine / sin^2 / half / even / custom square");
   dexed.setCompressor(false);
   dexed.setOutputStage(false);
   dexed.setPortamento(0, 0, 0);
@@ -592,7 +598,7 @@ static void sec_waveforms(void) {
 }
 
 static void sec_mono(void) {
-  Serial.println("  11. mono mode: poly / legato / detached / fallback / glide");
+  logSection("  11. mono mode: poly / legato / detached / fallback / glide");
   dexed.setCompressor(false);
   dexed.setOutputStage(false);
   dexed.setPortamento(0, 0, 0);
@@ -642,7 +648,7 @@ static void sec_mono(void) {
 }
 
 static void sec_unison(void) {
-  Serial.println("  12. unison stack: 1 / 2 / 4 / 8 voices / wide detune");
+  logSection("  12. unison stack: 1 / 2 / 4 / 8 voices / wide detune");
   dexed.setCompressor(false);
   dexed.setOutputStage(false);
   dexed.setPortamento(0, 0, 0);
@@ -794,7 +800,9 @@ void loop() {
       }
       if (eventIdx >= eventCount) {
         programDone = true;
-        Serial.println("program done - reset the board to play it again");
+        Serial.print("program done after ");
+        Serial.print((millis() - programStart) / 1000.0f, 1);
+        Serial.println(" s - reset the board to play it again");
       }
     }
   }
