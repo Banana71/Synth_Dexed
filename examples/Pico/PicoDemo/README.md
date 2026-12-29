@@ -2,17 +2,36 @@
 
 This example runs the Synth_Dexed engine on a Raspberry Pi Pico
 (RP2040) **and** Pico 2 (RP2350) — the same sketch, selected via the
-two PlatformIO environments. The FM PIANO patch plays the same melody +
-chord as the Python demo (`python/synth_dexed/demo.py`), then the
-sketch serves live MIDI from a 5 pin DIN input. Voice dumps received
-over SysEx are loaded by the engine directly; a 32 voice bank dump is
-captured so program changes select one of its voices (like
+two PlatformIO environments. It is a firmware port of the Python demo
+(`python/synth_dexed/demo.py`): the whole demo program plays once —
+
+1. init voice — plain single-operator sine motif
+2. FM piano — the melody + closing chord
+3. engines — the same phrase on MSFA / MKI / OPL (FM-Rhodes)
+4. filter — Q24 cutoff sweep over an arpeggio (Leadharp)
+5. compressor — chords off → on (STRINGS M2)
+6. output stage — the DX7 voice DAC quantization, off/on/off/on (St Pad 4c)
+7. velocity — full velocity walls, output stage off / on / 16 voices (FATSYNTH A)
+8. portamento — off / glide / glissando (Mini-Moog)
+9. controllers — bend, sustain, transpose, mod wheel, aftertouch (JUPITER 8)
+10. waveforms — the eight TX81Z shapes + a custom square (Synclavier)
+11. mono — poly / legato / detached / fallback / glide (Mooger Low)
+12. unison — 1 / 2 / 4 / 8 detuned voices / wide spread (JUNO 106)
+
+— and afterwards the sketch serves live MIDI from a 5 pin DIN input.
+The ten demo voices are embedded from `patches/RitCh1.syx` (generated
+with `tools/embed_voices.py`) and loaded through the central SysEx
+dispatcher exactly like `demo.py`'s `load_voice_sysex()` does. Voice
+dumps received over MIDI are loaded by the engine directly; a captured
+32 voice bank dump extends the program change mapping (like
 `python/synth_dexed/midi_player.py`).
 
 The two cores split the work like the ESP32 example does with its
 audio task: `loop1()` pumps the audio on core 1 (renders 128 sample
 chunks with `Dexed::getSamples()` and writes them to the PIO based
-I2S), `loop()` on core 0 serves MIDI and the tune scheduler.
+I2S), `loop()` on core 0 serves the event program and MIDI. The
+program itself is one event list (time in ms + callback) — the
+real-time version of demo.py's `render_program()` scheme.
 
 ## Pin map
 
@@ -128,11 +147,12 @@ Channel filter: `setMidiChannel(0)` (default) = omni.
 ## Audio path
 
 The engine renders into the sketch's audio pump (integer only, 24 bit
-engine → Q24 FX). The library defaults are active: the DX7 output
-stage (voice DAC quantization grain) and the Q24 compressor
-(pre-gain 10.5 dB, limiter at -20 dBFS 8:1 — full scale is only
-reached by the loudest walls, see `src/compressor.h`). Toggle with
-`setCompressor()` / `setOutputStage()`.
+engine → Q24 FX). The demo program controls the FX per section like
+demo.py does (most sections run with the compressor and the output
+stage off, the compressor/output-stage sections A/B them, the
+velocity walls show the limiter at work) — the library defaults are
+the DX7 output stage plus the Q24 compressor (pre-gain 10.5 dB,
+limiter at -20 dBFS 8:1, see `src/compressor.h`).
 
 ## Build & flash
 
@@ -141,7 +161,7 @@ cd examples/Pico/PicoDemo
 pio run -e rpipico        # Raspberry Pi Pico (RP2040)
 pio run -e rpipico2       # Raspberry Pi Pico 2 (RP2350)
 pio run -e rpipico -t upload
-pio device monitor        # status output at 115200 baud
+pio device monitor        # section titles + status at 115200 baud
 ```
 
 **Board and environment must match.** The `.uf2` carries a family ID
@@ -159,6 +179,11 @@ lsusb | grep 2e8a
 Flashing works via BOOTSEL drag & drop (copy the generated `.uf2` from
 `.pio/build/<env>/firmware.uf2` onto the RPI-RP2 / RP2350 drive) or
 directly through PlatformIO (`tool-picotool-rp2040-earlephilhower`).
+
+Play the demo program (~2.5 min, the sections separated by 1.2 s of
+silence, section titles on the serial console), then connect a MIDI
+keyboard: notes, pedal, pitch bend, mod wheel, sustain — and send a
+SysEx voice dump from e. g. Dexed or a DX7 to hear it switch patches.
 
 Framework note: this project uses the **arduino-pico core by Earle
 Philhower** (`board_build.core = earlephilhower` on the community
