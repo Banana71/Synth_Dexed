@@ -144,11 +144,21 @@ pio run -e rpipico -t upload
 pio device monitor        # status output at 115200 baud
 ```
 
-Board: the two environments map to the Raspberry Pi Pico (`rpipico`)
-and Pico 2 (`rpipico2`). Flashing works via BOOTSEL drag & drop (copy
-the generated `.uf2` from `.pio/build/<env>/firmware.uf2` onto the
-RPI-RP2 / RP2350 drive) or directly through PlatformIO
-(`tool-picotool-rp2040-earlephilhower`).
+**Board and environment must match.** The `.uf2` carries a family ID
+(`rp2040` vs `rp2350`), and a Pico 2 refuses an RP2040 image with
+`Family ID 'rp2040' cannot be downloaded anywhere / ERROR: This file
+cannot be loaded onto a device with no partition table`. Check which
+board you are holding via the BOOTSEL bootloader's USB ID:
+
+```
+lsusb | grep 2e8a
+# 2e8a:0003  RP2040 Boot (Pico)     -> pio run -e rpipico -t upload
+# 2e8a:000f  RP2350 Boot (Pico 2)   -> pio run -e rpipico2 -t upload
+```
+
+Flashing works via BOOTSEL drag & drop (copy the generated `.uf2` from
+`.pio/build/<env>/firmware.uf2` onto the RPI-RP2 / RP2350 drive) or
+directly through PlatformIO (`tool-picotool-rp2040-earlephilhower`).
 
 Framework note: this project uses the **arduino-pico core by Earle
 Philhower** (`board_build.core = earlephilhower` on the community
