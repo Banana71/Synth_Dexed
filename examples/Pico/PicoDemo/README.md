@@ -1,8 +1,8 @@
-# Synth_Dexed on Raspberry Pi Pico / Pico 2 — I2S audio out + MIDI in
+# Synth_Dexed on Raspberry Pi Pico / Pico 2 — the python demo as firmware
 
 This example runs the Synth_Dexed engine on a Raspberry Pi Pico
 (RP2040) **and** Pico 2 (RP2350) — the same sketch, selected via the
-two PlatformIO environments. It is a firmware port of the Python demo
+two PlatformIO environments. It is a direct C++ port of the Python demo
 (`python/synth_dexed/demo.py`): the whole demo program plays once —
 
 1. init voice — plain single-operator sine motif
@@ -18,20 +18,19 @@ two PlatformIO environments. It is a firmware port of the Python demo
 11. mono — poly / legato / detached / fallback / glide (Mooger Low)
 12. unison — 1 / 2 / 4 / 8 detuned voices / wide spread (JUNO 106)
 
-— and afterwards the sketch serves live MIDI from a 5 pin DIN input.
-The ten demo voices are embedded from `patches/RitCh1.syx` (generated
-with `tools/embed_voices.py`) and loaded through the central SysEx
-dispatcher exactly like `demo.py`'s `load_voice_sysex()` does. Voice
-dumps received over MIDI are loaded by the engine directly; a captured
-32 voice bank dump extends the program change mapping (like
-`python/synth_dexed/midi_player.py`).
+— and afterwards the board idles (reset plays the program again).
+This sketch plays only — it has no MIDI input, like the python demo
+which just renders a WAV. The ten demo voices are embedded from
+`patches/RitCh1.syx` (generated with `tools/embed_voices.py`) and
+loaded through the central SysEx dispatcher exactly like `demo.py`'s
+`load_voice_sysex()` does.
 
 The two cores split the work like the ESP32 example does with its
-audio task: `loop1()` pumps the audio on core 1 (renders 128 sample
-chunks with `Dexed::getSamples()` and writes them to the PIO based
-I2S), `loop()` on core 0 serves the event program and MIDI. The
-program itself is one event list (time in ms + callback) — the
-real-time version of demo.py's `render_program()` scheme.
+audio task: `setup1()`/core 1 pumps the rendered audio (128 sample
+chunks from `Dexed::getSamples()`) to the PIO based I2S, `loop()` on
+core 0 fires the program events. The program itself is one event list
+(time in ms + callback) — the real-time version of demo.py's
+`render_program()` scheme.
 
 ## Pin map
 
@@ -40,8 +39,7 @@ real-time version of demo.py's `render_program()` scheme.
 | I2S BCK (bit clock) | 8 | GY-PCM5102A `BCK` |
 | I2S LCK (word select) | 9 | GY-PCM5102A `LCK` |
 | I2S DOUT (data) | 7 | GY-PCM5102A `DIN` |
-| MIDI IN | 1 | `Serial1` RX, 6N138 optocoupler output, 31250 baud |
-| LED (MIDI activity) | 25 | onboard LED of the Pico / Pico 2 |
+| LED (heartbeat) | 25 | onboard LED of the Pico / Pico 2 |
 
 The I2S pins are free choices — on the RP2040/RP2350 the I2S runs
 through a **PIO** state machine (arduino-pico core, `I2S.h` class), so
@@ -76,43 +74,22 @@ Two things to know about this board:
   I2S — exactly what the sketch configures. The PIO I2S has no MCLK
   output, which the module does not need (SCK tied low).
 
-## MIDI in (5 pin DIN, 31250 baud)
+## No MIDI input
 
-Classic current-loop input with an optocoupler — do **not** connect the
-MIDI line directly to the Pico:
+This sketch is the pure playback port of `demo.py` — it renders the
+demo program to the I2S output and has no MIDI input (the python demo
+only writes a WAV, too). If you want a live instrument, combine this
+sketch's event program with the MIDI-in wiring from the **PicoTest**
+sibling folder's README (`processMidi()` on `Serial1`, 31250 baud
+through a 6N138 optocoupler — the engine-side CC/SysEx mapping tables
+below still apply to that setup).
 
-```
- MIDI DIN-5 (front view)          Pico
-                          220 Ω
-   pin 4  ──────────[R1]──────┤1  6N138
-   pin 5  ────────────────────┤2  (anode/cathode)
-        |1N4148 anti-parallel |
-        |across pins 2-3      |
-   pin 2  ────────────────────┤ GND reference (shield, optional)
-                              │
-                        10 kΩ pull-up (R2) to 3V3
-                              │
-                              └──── GPIO 1 (MIDI_RX_PIN, Serial1 RX)
-   optocoupler Vcc (pin 8) ─── 3V3, GND (pin 5) ─── GND
-```
+## Engine reference (`processMidi()`/CC, used by the sections)
 
-| Part | Value | Purpose |
-|--------|-----------|------------------------------------|
-| R1 | 220 Ω | MIDI loop current limit |
-| D1 | 1N4148 | protection against reversed polarity |
-| U1 | 6N138 | optocoupler (fast, low current) |
-| R2 | 10 kΩ | pull-up GPIO 1 → 3V3 |
-
-The sketch enables the internal pull-up as well; if you use another
-pin keep R2. The frame carrying the optocoupler side is wired to the
-MIDI cable's shield/screen, not to the Pico GND (ground loop
-protection — the whole point of the optocoupler).
-
-## MIDI mapping in the engine (`processMidi()`)
-
-The dispatcher in `src/dexed.cpp` parses the raw byte stream (state is
-kept between calls, so chunks, running status and streamed SysEx are
-fine):
+The sections drive the engine through its API; the dispatcher in
+`src/dexed.cpp` (relevant if you add MIDI input) parses the raw byte
+stream (state is kept between calls, so chunks, running status and
+streamed SysEx are fine):
 
 | Message | Effect |
 |--------------------|------------------------------------------------------|
