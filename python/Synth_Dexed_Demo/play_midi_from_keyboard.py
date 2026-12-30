@@ -24,7 +24,7 @@ while no key is held).
 Setup:
 
     pip install mido python-rtmidi          # ALSA MIDI backend
-    python -m synth_dexed.midi_player [--bank patches/RitCh1.syx]
+    python -m Synth_Dexed_Demo.play_midi_from_keyboard [--bank patches/RitCh1.syx]
 
 Connect a keyboard to the virtual port, e.g. with
 `aconnect <keyboard-client> <Synth_Dexed-client>` (or qjackctl).
@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 
 from synth_dexed import ENGINE_MKI, ENGINE_MSFA, ENGINE_OPL, Dexed
-from synth_dexed.demo import get_bank, load_voice_sysex
+from Synth_Dexed_Demo.demo import get_bank, load_voice_sysex
 
 ENGINES = {"MSFA": ENGINE_MSFA, "MKI": ENGINE_MKI, "OPL": ENGINE_OPL}
 

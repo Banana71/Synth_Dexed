@@ -22,9 +22,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from synth_dexed import Dexed
-from synth_dexed.demo import pack_voice_dump
-from synth_dexed.demo import voice_name as voice_name_of
+from Synth_Dexed_Demo import Dexed
+from Synth_Dexed_Demo.demo import pack_voice_dump
+from Synth_Dexed_Demo.demo import voice_name as voice_name_of
 
 SAMPLE_RATE = 44100
 CHUNK = 128

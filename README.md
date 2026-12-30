@@ -49,8 +49,8 @@ builds the `SimplePlay` example directly from the library sources:
     pio run -e teensy41 -t upload   # build and flash
     pio device monitor             # serial monitor
 
-To build the other example, set
-`src_dir = examples/SimplePlayAndEngineChange` in `platformio.ini`.
+To build another example, set
+`src_dir = examples/Teensy/Banks` in `platformio.ini`.
 
 ## The demo program (Synth_Dexed_Demo)
 

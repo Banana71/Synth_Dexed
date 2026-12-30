@@ -12,7 +12,7 @@ There are two API layers:
 | Layer | Header / module | Purpose |
 |-------|-----------------|---------|
 | C++ / Arduino | `src/synth_dexed.h`, `src/dexed.h` | AudioSynthDexed (Teensy Audio Library output) or plain `Dexed` engine |
-| Python | `synth_dexed` package (`python/`) | `Dexed` wrapper with numpy rendering, WAV export, real-time streaming |
+| Python | `Synth_Dexed_Demo` package (`python/`) | `Dexed` wrapper with numpy rendering, WAV export, real-time streaming |
 
 All method names match 1:1 between layers (C++ `camelCase`, Python
 `snake_case`) unless noted otherwise.
@@ -74,7 +74,7 @@ plain `Dexed` class renders into int16 buffers via
 ### Python
 
 ```python
-from synth_dexed import Dexed
+from Synth_Dexed_Demo import Dexed
 
 d = Dexed(max_notes=8, sample_rate=44100)
 d.render(128)                     # consume the pending voice refresh
@@ -580,22 +580,35 @@ The `Dexed` wrapper (`python/synth_dexed/__init__.py`) wraps the raw
 | `get_bank_dump()` → bytes | The 4096 packed bytes of a received bank dump; clears the flag. |
 | `get_bank_voice(dump, index)` → bytes | One 128-byte packed voice (index 0..31) out of a bank dump — the full 4104-byte message (validated) or the bare payload. |
 
-### Demo helpers (`synth_dexed.demo`)
+### Demo helpers (`Synth_Dexed_Demo.demo`)
+
+The demo program is defined once (`tools/gen_demo_program.py`) and
+generated into `python/Synth_Dexed_Demo/demo_program.py` (and
+`examples/common/demo_program.h` for the C++ player), so the python
+build renders exactly what the firmware sketches play.
 
 | Helper | Description |
 |--------|-------------|
-| `render_demo(engine=None, section=None, dexed=None, bank=None, log=print)` | Render the demo program (or one section) directly to a normalized float32 array. |
+| `render_demo(section=None, dexed=None, bank=None, log=print)` | Render the demo program (or one section) directly to a float32 array, every section normalized to PEAK_TARGET. |
+| `play_demo(section=None, dexed=None, bank=None, log=print)` | Play the program via PyAudio narrated like the firmware: the section name is printed first, then the section is heard (hints timed to the playback, 1 s gaps). |
+| `render_section(dexed, section, log=print, timeline=None)` | Render one section of the generated program; the adaptive polyphony stack included. With `timeline` the console lines are recorded as `(t_ms, text)` instead of printed (used by `play_demo`). |
 | `get_bank(dexed, path=None)` | Read and validate a 32-voice bank through the MIDI dispatcher; returns 32 packed voices. |
 | `unpack_voice(packed)` / `pack_voice_dump(packed)` | VMEM↔VCED conversion and 1-voice bulk dump construction. |
 | `pack_bank_dump(packed_voices)` | Build a 4104-byte bank dump from up to 32 packed 128-byte voices. |
-| `load_voice_sysex(dexed, packed)` / `prepare_bank_voice(dexed, packed)` | Load a voice through the MIDI dispatcher (the latter consumes the pending refresh). |
+| `load_voice_sysex(dexed, packed)` | Load a voice through the MIDI dispatcher (the caller consumes the pending refresh with a short render). |
 | `voice_name(packed)` | 10-character patch name of a packed voice. |
+
+```bash
+python -m Synth_Dexed_Demo.demo                     # plays via PyAudio
+python -m Synth_Dexed_Demo.demo --section piano     # one section only
+python -m Synth_Dexed_Demo.demo --wav out.wav       # render to a WAV
+```
 
 ### Live MIDI player
 
 ```bash
 pip install mido python-rtmidi
-python -m synth_dexed.midi_player [--bank patches/RitCh1.syx]
+python -m Synth_Dexed_Demo.play_midi_from_keyboard [--bank patches/RitCh1.syx]
 ```
 
 Opens a virtual ALSA port `Synth_Dexed` (`--port NAME` attaches to an
@@ -624,7 +637,7 @@ SysEx voice dumps into `process_midi()`.
 | `MIDI_VELOCITY_SCALING_OFF/DX7/DX7II` | 0/1/2 | velocity scaling modes (`setVelocityScale`) |
 | `DEXED_VOICE_OFFSET`, `DEXED_OP_*`, `DEXED_*` | — | voice data offsets/enums (155-byte VCED layout) |
 
-### Python (`synth_dexed` package)
+### Python (`Synth_Dexed_Demo` package)
 
 | Constant | Meaning |
 |----------|---------|
@@ -680,10 +693,11 @@ d.render(128)      # consume the pending refresh while no key is held
 d.keydown(60, 100) # now the attack plays correctly
 ```
 
-On hardware the audio ISR consumes the refresh naturally in the gap
-between MIDI handling and the next note; in host applications render
-one short buffer between the load and the first `keydown()` (see
-`prepare_voice()` in `python/synth_dexed/demo.py`).
+On hardware the audio pump consumes the refresh naturally in the gap
+between the voice load and the next note; in host applications render
+one short buffer between the load and the first `keydown()` (the demo
+program leaves >= 150 ms between a voice load and the first note, see
+`render_section()` in `python/Synth_Dexed_Demo/demo.py`).
 
 ---
 
