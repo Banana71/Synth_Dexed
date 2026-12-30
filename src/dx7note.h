@@ -58,8 +58,13 @@ class Dx7Note {
     void peekVoiceStatus(VoiceStatus &status);
     void transferState(Dx7Note& src);
     void transferSignal(Dx7Note &src);
+    void transferPhase(Dx7Note &src);
     void transferPortamento(Dx7Note &src);
     void oscSync();
+
+    // a note is playing if any carrier's amp envelope is still active
+    // (used by the voice stealing score)
+    bool isPlaying();
 
   private:
     Env env_[6];

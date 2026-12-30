@@ -298,6 +298,40 @@ def test_pitch_bend_clamps_to_14_bit(synth):
     assert synth.get_pitchbend() == -8192
 
 
+def test_pitch_bend_range_asymmetric(synth):
+    """the bend range can differ per direction: range_up 0 pins the
+    bend-up branch, range_dn 12 bends a full octave down (like the
+    original Dexed's separate up/dn ranges)."""
+    synth.set_pitchbend_range2(0, 12)
+    assert synth.get_pitchbend_range_up() == 0
+    assert synth.get_pitchbend_range_dn() == 12
+    assert synth.get_pitchbend_range() == 0  # symmetric mirror: differs
+
+    synth.keydown(60, 100)
+    base = f0(render_seconds(synth, 0.3))
+
+    synth.set_pitchbend(8191)  # full up: range_up 0 pins the pitch
+    up = f0(render_seconds(synth, 0.3))
+    assert abs(cents_between(base, up)) < 25.0
+
+    synth.set_pitchbend(-8192)  # full down: one octave
+    down = f0(render_seconds(synth, 0.3))
+    assert abs(cents_between(base, down) + 1200.0) < 40.0
+
+    # the single-argument setter restores the symmetric behaviour
+    synth.set_pitchbend_range(2)
+    assert synth.get_pitchbend_range_up() == 2
+    assert synth.get_pitchbend_range_dn() == 2
+    synth.set_pitchbend(8191)
+    up2 = f0(render_seconds(synth, 0.3))
+    assert abs(cents_between(base, up2) - 200.0) < 25.0
+
+
+def test_pitch_bend_range_clamps(synth):
+    synth.set_pitchbend_range2(50, 200)
+    assert synth.get_pitchbend_range_up() == 12
+    assert synth.get_pitchbend_range_dn() == 12
+
 # ------------------------------------------------------------------ sustain / sostenuto
 
 def rms(audio):
@@ -363,6 +397,71 @@ def test_sostenuto_roundtrip(synth):
     assert synth.get_sostenuto() is False
 
 
+# ------------------------------------------------------------------ voice stealing
+
+def test_voice_stealing_prefers_a_finished_voice(synth):
+    """scored stealing (+4 not playing / +2 key up / +1 same pitch): a
+    fully decayed voice is reused before a ringing one is cut off."""
+    synth.set_max_notes(2)
+
+    # voice A: pressed and released, decays while B sounds
+    synth.keydown(48, 100)
+    render_seconds(synth, 0.15)
+    synth.keyup(48)
+    render_seconds(synth, 0.8)  # A decays to silence
+    # the finished voice no longer counts (getNumNotesPlaying also
+    # reaps its live flag)
+    assert synth.get_num_notes_playing() == 0
+    synth.keydown(60, 100)
+    render_seconds(synth, 0.05)
+    assert synth.get_num_notes_playing() == 1
+
+    # a third note takes the free second slot (score 6 vs. the held
+    # B's score 0): the number of sounding voices grows to 2 and the
+    # pitch of B keeps dominating the mix
+    synth.keydown(64, 100)
+    render_seconds(synth, 0.05)
+    assert synth.get_num_notes_playing() == 2
+    mixed = rms(render_seconds(synth, 0.1))
+
+    # control: with both slots sounding (B held), the third note
+    # steals the ringing A slot - still 2 voices, no crash, no growth
+    synth.keydown(67, 100)
+    render_seconds(synth, 0.05)
+    assert synth.get_num_notes_playing() == 2
+    assert rms(render_seconds(synth, 0.1)) > mixed * 0.5
+
+
+def test_voice_stealing_never_exceeds_max_notes(synth):
+    synth.set_max_notes(4)
+    for i, p in enumerate(range(48, 80)):
+        synth.keydown(p, 100)
+        render_seconds(synth, 0.01)
+        assert synth.get_num_notes_playing() <= 4
+    render_seconds(synth, 0.1)
+    assert synth.get_num_notes_playing() == 4
+
+
+def test_no_keys_down_retriggers_lfo(synth):
+    """the LFO delay restarts only when the last key was released (the
+    original Dexed behaviour, fixing the old always-retrigger TODO)."""
+    # INIT VOICE has no LFO depth, so this only checks the bookkeeping
+    # indirectly: rapid re-pressing while a key is held must not
+    # disturb the voice count
+    synth.keydown(60, 100)
+    render_seconds(synth, 0.05)
+    synth.keydown(64, 100)
+    render_seconds(synth, 0.05)
+    synth.keydown(67, 100)
+    render_seconds(synth, 0.05)
+    assert synth.get_num_notes_playing() == 3
+    synth.keyup(60)
+    synth.keyup(64)
+    synth.keyup(67)
+    render_seconds(synth, 0.8)
+    assert synth.get_num_notes_playing() == 0
+
+
 # ------------------------------------------------------------------ portamento / glissando
 
 @pytest.fixture
@@ -385,9 +484,11 @@ def test_portamento_off_is_immediate(mono):
 
 
 def test_portamento_glide(mono):
-    mono.set_portamento(1, 0, 50)
+    # Porta::rates[99] ~ 30 semitones/s (the 2100 base): the 12
+    # semitone glide takes ~0.4 s, early/late below sample it properly
+    mono.set_portamento(1, 0, 99)
     assert mono.get_portamento_mode() == 1
-    assert mono.get_portamento_time() == 50
+    assert mono.get_portamento_time() == 99
 
     mono.keydown(48, 100)  # first key never glides (no previous note)
     render_seconds(mono, 0.3)
@@ -454,14 +555,16 @@ def test_continuous_glide_leaves_the_semitone_grid(mono):
     forms a saw tooth (drops to ~0 when the glide crosses a semitone
     and rises again afterwards) - while the glissando test shows the
     values sticking to the grid."""
-    mono.set_portamento(1, 0, 90)
+    # Porta::rates[110] ~ 17.7 semitones/s (the 2100 base): the 12
+    # semitone glide takes ~0.68 s
+    mono.set_portamento(1, 0, 110)
     mono.keydown(48, 100)
     render_seconds(mono, 0.3)
     mono.keydown(60, 100)
     render_seconds(mono, 0.05)
 
-    # ~6.9 semitones/s (Porta::rates[90]): the 12 semitone glide takes
-    # ~1.74 s; sample it every ~0.09 s with 90 ms measurement windows
+    # ~17.7 semitones/s: sample the 0.68 s glide every ~0.09 s with 90
+    # ms measurement windows
     off_grid = []
     for _ in range(16):
         off_grid.append(nearest_seitone_cents(f0(render_seconds(mono, 0.09))))

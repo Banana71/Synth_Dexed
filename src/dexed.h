@@ -107,11 +107,11 @@ enum DexedCCControls {
 // Buffer size for getVoiceExtraSysex().
 #define DEXED_MIDI_SYSEX_VOICE_EXTRA 16
 
-// SDEX function state dump: F0 43 0n 7D 00 48 <type=4> <count=35>
-// <35 x (param, value)> <cs> F7. The answer to a function state dump
+// SDEX function state dump: F0 43 0n 7D 00 4C <type=4> <count=37>
+// <37 x (param, value)> <cs> F7. The answer to a function state dump
 // request (format 0x7d, status 501) and itself a receivable message
 // (status 620). Buffer size for getFunctionStateSysex().
-#define DEXED_MIDI_SYSEX_FUNCTION_STATE 80
+#define DEXED_MIDI_SYSEX_FUNCTION_STATE 84
 
 // Complete DX7 32-voice bank bulk dump (VBD/VMEM): F0 43 0n 09 20 00
 // <32 x 128 packed voices> <checksum> F7. Buffer sizes for
@@ -137,6 +137,9 @@ struct ProcessorVoice {
   bool held;
   bool live;
   uint32_t key_pressed_timer;
+  // strictly increasing keydown counter: the voice stealing tiebreak
+  // (older keydown loses its voice first)
+  uint32_t keydown_seq;
   Dx7Note *dx7_note;
 };
 
@@ -259,7 +262,9 @@ enum DexedSdexFunctionParams {
   SDEX_FUNC_UNISON_VOICES = 17, // 1-16 (clamped to max notes)
   SDEX_FUNC_UNISON_DETUNE = 18, // + slot 0..15: 0-126 -> -63..+63 cents
   SDEX_FUNC_VELOCITY_SCALE = 34,// 0/1/2 (off/DX7/DX7II)
-  SDEX_FUNC_GAIN = 35           // 0-127 -> 0.00..1.27
+  SDEX_FUNC_GAIN = 35,          // 0-127 -> 0.00..1.27
+  SDEX_FUNC_PB_RANGE_UP = 36,   // 0-12 semitones (pitch bend up)
+  SDEX_FUNC_PB_RANGE_DN = 37    // 0-12 semitones (pitch bend down)
 };
 
 class Dexed
@@ -430,7 +435,12 @@ class Dexed
     void setPitchbend(uint16_t value);
     int16_t getPitchbend(void);
     void setPitchbendRange(uint8_t range);
+    // asymmetric pitch bend range: separate semitone range for both
+    // bend directions (0-12 each)
+    void setPitchbendRange(uint8_t range_up, uint8_t range_dn);
     uint8_t getPitchbendRange(void);
+    uint8_t getPitchbendRangeUp(void);
+    uint8_t getPitchbendRangeDn(void);
     void setPitchbendStep(uint8_t step);
     uint8_t getPitchbendStep(void);
     void setModWheelRange(uint8_t range);
@@ -559,6 +569,8 @@ class Dexed
     PluginFx fx;
     Controllers controllers;
     int32_t lastKeyDown;
+    // strictly increasing keydown counter for the voice stealing tiebreak
+    uint32_t next_keydown_seq;
     uint32_t xrun;
     uint16_t render_time_max;
     int16_t currentNote;

@@ -95,7 +95,10 @@ def test_compressor_limiter_loudness(synth):
         synth.keyup(p)
 
     print(f"  peak with defaults {loud:.0f}, raw engine {raw:.0f}, saturated {sat}")
-    assert 18000.0 < loud <= 32700.0   # lifted close to, not into, full scale
+    # the phase retention of the scored voice stealing (no oscillator
+    # reset when a ringing slot is reused) lowers the wall peak a bit
+    # compared to a full 16 phase-zeroed start
+    assert 17000.0 < loud <= 32700.0   # lifted close to, not into, full scale
     assert sat == 0                    # the ceiling is never hammered
     assert raw < 21000.0               # raw DX7 level sits far below
     assert loud > 1.05 * raw           # the pre-gain lifts clearly above the raw mix

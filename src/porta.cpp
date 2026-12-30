@@ -29,13 +29,20 @@ void Porta::init_sr(FRAC_NUM sampleRate)
   // compute portamento for CC 7-bit range
 
   for (uint8_t i = 0; i < 128; ++i) {
-    // number of semitones travelled
-    double sps = 350.0 * pow(2.0, -0.062 * i);  // per second
+    // number of semitones travelled; the glissando table runs slower
+    // (matches the original Dexed)
+    double sps = 2100.0 * pow(2.0, -0.062 * i); // per second
     double spf = sps / sampleRate;              // per frame
-    double spp = spf * _N_;                       // per period
+    double spp = spf * _N_;                     // per period
     const int32_t step = (1 << 24) / 12;
     rates[i] = (int32_t)(0.5f + step * spp);    // to pitch units
+
+    sps = 1300.0 * pow(2.0, -0.062 * i);        // per second
+    spf = sps / sampleRate;                     // per frame
+    spp = spf * _N_;                            // per period
+    rates_glissando[i] = (int32_t)(0.5f + step * spp); // to pitch units
   }
 }
 
 TABLE_MEM int32_t Porta::rates[128];
+TABLE_MEM int32_t Porta::rates_glissando[128];

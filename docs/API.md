@@ -165,7 +165,9 @@ bit per operator — not part of the MIDI VCED format).
 |--------|-------------|
 | `setMasterTune(cents)` / `getMasterTune()` | Global tuning in cents, clamped to -99..+99 (0 = center). |
 | `setPitchbend(value)` / `getPitchbend()` | Pitch bend as signed 14-bit value, -8192..+8191 (0 = center). The two-byte MIDI variant `setPitchbend(lsb, msb)` is available in C++. |
-| `setPitchbendRange(range)` / `getPitchbendRange()` | Pitch bend range in semitones (0..12). |
+| `setPitchbendRange(range)` / `getPitchbendRange()` | Pitch bend range in semitones (0..12), set symmetrically for both directions. `getPitchbendRange()` reads the symmetric mirror: 0 means the two directions differ. |
+| `setPitchbendRange(range_up, range_dn)` | Asymmetric pitch bend range (C++ overload, Python `set_pitchbend_range2`): separate semitone range for bend up and bend down (0..12 each). |
+| `getPitchbendRangeUp()` / `getPitchbendRangeDn()` | The per-direction pitch bend ranges. |
 | `setPitchbendStep(step)` / `getPitchbendStep()` | Pitch bend step quantization in semitones (0 = continuous). |
 | `setTranspose(t)` / `getTranspose()` | Voice transpose (DX7 setting, 0..48, 24 = no shift, applied at keydown). |
 
@@ -175,7 +177,7 @@ bit per operator — not part of the MIDI VCED format).
 |--------|-------------|
 | `setPortamento(mode, glissando, time)` | All three at once: mode (0/1), glissando (0/1), time (0..99). |
 | `setPortamentoMode(m)` / `getPortamentoMode()` | Portamento on/off (0/1). **Note:** any `setPortamentoTime() > 0` enables the glide, too. |
-| `setPortamentoGlissando(g)` / `getPortamentoGlissando()` | Quantize the glide to semitones (0/1). |
+| `setPortamentoGlissando(g)` / `getPortamentoGlissando()` | Quantize the glide to semitones (0/1); glissando glides on its own, slower rate table. |
 | `setPortamentoTime(t)` / `getPortamentoTime()` | Glide time 0..99 (0 = off). |
 
 ### Controllers

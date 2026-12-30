@@ -303,7 +303,7 @@ data path for waveform 8 (the parameter changes can only *select* it).
 
 A bulk read/write of **all** SDEX function parameters at once: the
 answer to a [dump request](#dump-request) with format `0x7d` (status
-501, built by `getFunctionStateSysex()`, 80 bytes) and itself a
+501, built by `getFunctionStateSysex()`, 84 bytes) and itself a
 receivable message (status 620).
 
 - `<count>` pairs of `<param> <value>` in ascending parameter order
@@ -339,6 +339,8 @@ that are not part of a voice:
 | 18–33 | unison detune, slot 0–15 | 0–126 → −63…+63 cents (value − 63; the ±99 full API range is clamped here) |
 | 34 | velocity scale | 0 = off, 1 = DX7, 2 = DX7II |
 | 35 | gain | 0–127 → 0.00–1.27 (value / 100; default 1.00 = 100) |
+| 36 | pitch bend range up | 0–12 semitones (default 0, set with `setPitchbendRange`) |
+| 37 | pitch bend range down | 0–12 semitones (default 0, set with `setPitchbendRange`) |
 
 Rules:
 
@@ -346,8 +348,8 @@ Rules:
   unknown parameter numbers are rejected with status -17.
 - The scales are chosen so every factory default round trips exactly
   (10.5 dB, −20 dBFS, 8:1, 5 ms, 200 ms, gain 1.0).
-- Parameter numbers 9, 36+ are reserved; parameter addresses up to 511
-  exist via the `gg` high bits, but only 0–35 are defined today and
+- Parameter numbers 9, 38+ are reserved; parameter addresses up to 511
+  exist via the `gg` high bits, but only 0–37 are defined today and
   only 0–127 can travel in a function state dump.
 - Python: the constants are exported as `SDEX_FUNC_*` from the
   `_synth_dexed` module (also reachable via the `Dexed` wrapper).

@@ -49,6 +49,7 @@ void Env::init_sr(FRAC_NUM sampleRate) {
 }
 
 void Env::init(const int32_t r[4], const int32_t l[4], int32_t ol, int32_t rate_scaling) {
+  initialised_ = true;
   for (int i = 0; i < 4; i++) {
     rates_[i] = r[i];
     levels_[i] = l[i];

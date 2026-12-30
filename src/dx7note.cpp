@@ -235,10 +235,13 @@ void Dx7Note::compute(int32_t *buf, int32_t lfo_val, int32_t lfo_delay, const Co
     if (ctrls->values_[kControllerPitchStep] == 0) {
       // pb is +/-8191, range 0..12 semitones (constrained in
       // setPBController): scale to pitch units, (1 << 24) == one
-      // octave. Pure integer - the intermediate product fits int32
-      // (2^24 * 12 << 2^31) and matches the old float math exactly
-      // except for its 24 bit mantissa rounding.
-      pb = ((pb << 11) * ctrls->values_[kControllerPitchRange]) / 12;
+      // octave. The up and down ranges can be set separately
+      // (setPitchbendRange): pure integer - the intermediate product
+      // fits int32 (2^24 * 12 << 2^31) and matches the old float math
+      // exactly except for its 24 bit mantissa rounding.
+      const int32_t range = (pb >= 0) ? ctrls->values_[kControllerPitchRangeUp]
+                                      : ctrls->values_[kControllerPitchRangeDn];
+      pb = ((pb << 11) * range) / 12;
     } else {
       int stp = 12 / ctrls->values_[kControllerPitchStep];
       pb = pb * stp / 8191;
@@ -311,7 +314,8 @@ void Dx7Note::compute(int32_t *buf, int32_t lfo_val, int32_t lfo_delay, const Co
   // ==== PORTAMENTO ====
   int porta = porta_rateindex_;
   if (porta >= 0) {
-    int32_t rate = Porta::rates[porta];
+    const int32_t rate = porta_gliss_ ? Porta::rates_glissando[porta]
+                                      : Porta::rates[porta];
     for (int op = 0; op < 6; op++) {
       int32_t cur = porta_curpitch_[op];
       int32_t dst = basepitch_[op];
@@ -414,6 +418,24 @@ void Dx7Note::transferPortamento(Dx7Note &src) {
   for (int i = 0; i < 6; i++) {
     porta_curpitch_[i] = src.porta_curpitch_[i];
   }
+}
+
+void Dx7Note::transferPhase(Dx7Note &src) {
+  for (int i = 0; i < 6; i++) {
+    params_[i].phase = src.params_[i].phase;
+  }
+}
+
+// a note is playing if any carrier's amp envelope is still active:
+// either it has not reached its release segment yet or L4 keeps it
+// sounding
+bool Dx7Note::isPlaying() {
+  const uint8_t op_carrier = FmCore::get_carrier_operators(algorithm_);
+  for (int i = 0; i < 6; i++) {
+    if ((op_carrier & (1 << i)) && env_[i].isActive())
+      return (true);
+  }
+  return (false);
 }
 
 void Dx7Note::oscSync() {

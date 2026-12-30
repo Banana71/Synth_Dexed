@@ -772,7 +772,7 @@ def test_sdex_function_values_clamp(synth):
 
 def test_sdex_unknown_function_rejected(synth):
     before = synth.get_engine_type()
-    for unknown in (9, 36, 100):
+    for unknown in (9, 38, 100):
         synth.process_midi(sdex_param_change(unknown, 5))
         assert synth.get_last_sysex_status() == -17
     assert synth.get_engine_type() == before  # nothing touched
@@ -789,11 +789,13 @@ def test_sdex_function_state_roundtrip():
     a.process_midi(sdex_param_change(17, 4))  # unison 4
     a.process_midi(sdex_param_change(18, 90))  # detune slot 0 = +27
     a.process_midi(sdex_param_change(35, 60))  # gain 0.6
+    a.process_midi(sdex_param_change(36, 7))   # pitch bend range up 7
+    a.process_midi(sdex_param_change(37, 3))   # pitch bend range down 3
 
     state = a.get_function_state_sysex()
-    assert len(state) == 80
+    assert len(state) == 84
     assert state[3] == 0x7D and state[6] == 4  # SDEX message type 4
-    assert state[7] == 35  # parameter count
+    assert state[7] == 37  # parameter count
 
     b = Dexed(16, SR)
     b.render(CHUNK)
@@ -806,6 +808,8 @@ def test_sdex_function_state_roundtrip():
     assert b.get_unison() == 4
     assert b.get_unison_detune(0) == 27
     assert abs(b.get_gain() - 0.6) < 0.001
+    assert b.get_pitchbend_range_up() == 7
+    assert b.get_pitchbend_range_dn() == 3
     # the round trip is byte-stable: b dumps the same message
     assert b.get_function_state_sysex() == state
 

@@ -31,6 +31,11 @@ const uint8_t kControllerPitch = 0;
 const uint8_t kControllerPitchRange = 1;
 const uint8_t kControllerPitchStep = 2;
 const uint8_t kControllerPortamentoGlissando = 3;
+// the pitch bend range can be set separately for both directions
+// (setPitchbendRange): kControllerPitchRange keeps holding the
+// symmetric value for the function state
+const uint8_t kControllerPitchRangeUp = 4;
+const uint8_t kControllerPitchRangeDn = 5;
 
 class FmMod {
   public:
@@ -108,7 +113,7 @@ class Controllers {
     }
 
   public:
-    int32_t values_[4];
+    int32_t values_[6];
 
     uint8_t amp_mod;
     uint8_t pitch_mod;

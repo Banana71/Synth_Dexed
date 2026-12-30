@@ -53,6 +53,14 @@ class Env {
       staticcount_ = 0;
 #endif
       down_ = true;
+      initialised_ = false;
+    }
+
+    // an envelope is active if it has been initialised (a voice that
+    // never played must never count as playing) and either it has not
+    // reached L4 yet or L4 > 0
+    bool isActive() {
+      return (initialised_ && (ix_ < 4 || levels_[3] > 0));
     }
 
     void update(const int32_t rates[4], const int32_t levels[4], int32_t outlevel,
@@ -95,6 +103,7 @@ class Env {
 #endif
 
     bool down_;
+    bool initialised_;
 
     void advance(int newix);
 };

@@ -72,6 +72,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
     controllers.op_custom[op] = nullptr;
   }
   lastKeyDown = -1;
+  next_keydown_seq = 1;
   lfo.reset(data + 137);
   sustain = false;
   sostenuto = false;
@@ -97,6 +98,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
       voices[i].held = false;
       voices[i].live = false;
       voices[i].key_pressed_timer = 0;
+      voices[i].keydown_seq = 0;
     }
   }
   else
@@ -357,7 +359,6 @@ void Dexed::keydown(uint8_t pitch, uint8_t velo) {
   }
 
   uint8_t note = currentNote;
-  uint8_t keydown_counter = 0;
 
   if (!monoMode && noteRefreshMode)
   {
@@ -376,88 +377,177 @@ void Dexed::keydown(uint8_t pitch, uint8_t velo) {
         voices[i].live = true;
         voices[i].dx7_note->init(data, pitch, velo, pitch, porta, &controllers);
         voices[i].key_pressed_timer = millis();
+        voices[i].keydown_seq = next_keydown_seq++;
         return;
       }
     }
   }
 
-  for (uint8_t i = 0; i <= used_notes; i++)
+  if (monoMode)
   {
-    if (i == used_notes)
+    // mono keeps its own allocation: only a voice that is neither held
+    // nor sostenuted is reused, the oldest one wins the timer tiebreak
+    for (uint8_t i = 0; i <= used_notes; i++)
     {
-      uint32_t min_timer = 0xffffffff;
-
-      if (monoMode)
+      if (i == used_notes)
         break;
 
-      // no free sound slot found, so use the oldest note slot
-      for (uint8_t n = 0; n < used_notes; n++)
+      if (!voices[note].keydown && !voices[note].sostenuted)
       {
-        if (voices[n].key_pressed_timer < min_timer)
+        if (hold)
         {
-          min_timer = voices[n].key_pressed_timer;
-          note = n;
-        }
-      }
-      voices[note].keydown = false;
-      voices[note].sustained = false;
-      voices[note].sostenuted = false;
-      voices[note].held = false;
-      voices[note].live = false;
-      voices[note].key_pressed_timer = 0;
-      keydown_counter--;
-    }
-
-    if (!voices[note].keydown && !voices[note].sostenuted)
-    {
-      if ( hold )
-      {
-        bool held_key_down = false;
-        for (uint8_t i = 0; i < getMaxNotes(); i++)
-        {
-          if ( voices[i].keydown && voices[i].held )
+          bool held_key_down = false;
+          for (uint8_t k = 0; k < getMaxNotes(); k++)
           {
-            held_key_down = true;
-            break;
-          }
-        }
-        if ( !held_key_down )
-        {
-          for (uint8_t i = 0; i < getMaxNotes(); i++)
-          {
-            if (voices[i].held)
+            if (voices[k].keydown && voices[k].held)
             {
-              voices[i].dx7_note->keyup();
-              voices[i].held = false;
+              held_key_down = true;
+              break;
+            }
+          }
+          if (!held_key_down)
+          {
+            for (uint8_t k = 0; k < getMaxNotes(); k++)
+            {
+              if (voices[k].held)
+              {
+                voices[k].dx7_note->keyup();
+                voices[k].held = false;
+              }
             }
           }
         }
+        currentNote = (note + 1) % used_notes;
+        bool any_keydown = false;
+        for (uint8_t k = 0; k < used_notes; k++)
+        {
+          if (voices[k].keydown)
+          {
+            any_keydown = true;
+            break;
+          }
+        }
+        if (!any_keydown)
+          lfo.keydown();
+        voices[note].midi_note = pitch;
+        voices[note].velocity = velo;
+        voices[note].sustained = sustain;
+        voices[note].sostenuted = false;
+        voices[note].held = hold;
+        voices[note].keydown = true;
+        int32_t srcnote = (previousKeyDown >= 0) ? previousKeyDown : pitch;
+        voices[note].dx7_note->init(data, pitch, velo, srcnote, porta, &controllers);
+        if (data[136])
+          voices[note].dx7_note->oscSync();
+        voices[note].key_pressed_timer = millis();
+        voices[note].keydown_seq = next_keydown_seq++;
+        break;
       }
-      currentNote = (note + 1) % used_notes;
-      //if (keydown_counter == 0) // Original comment: TODO: should only do this if # keys down was 0
-        lfo.keydown();
-      voices[note].midi_note = pitch;
-      voices[note].velocity = velo;
-      voices[note].sustained = sustain;
-      voices[note].sostenuted = false;
-      voices[note].held = hold;
-      voices[note].keydown = true;
-      int32_t srcnote = (previousKeyDown >= 0) ? previousKeyDown : pitch;
-      voices[note].dx7_note->init(data, pitch, velo, srcnote, porta, &controllers);
-      if ( data[136] )
+      note = (note + 1) % used_notes;
+    }
+  }
+  else
+  {
+    // polyphonic voice stealing, scored like the original Dexed:
+    // +4 the voice is not playing (no carrier envelope active),
+    // +2 its key is up, +1 it holds the same pitch; ties go to the
+    // oldest keydown. One fused pass also decides whether the LFO has
+    // to retrigger (only when no voice is held).
+    bool trigger_lfo = true;
+    int best = -1;
+    int best_score = -1;
+    for (uint8_t i = 0; i < used_notes; i++)
+    {
+      if (voices[i].keydown)
+        trigger_lfo = false;
+
+      int score = 0;
+      if (!voices[i].dx7_note->isPlaying())
+        score += 4;
+      if (!voices[i].keydown)
+        score += 2;
+      if (voices[i].midi_note == pitch)
+        score += 1;
+      if (score > best_score ||
+          (score == best_score && voices[i].keydown_seq < voices[best].keydown_seq))
+      {
+        best = i;
+        best_score = score;
+      }
+    }
+    note = best;
+    if (note >= used_notes) // used_notes == 0 (setMaxNotes(0)): nothing to allocate
+      return;
+
+    // stealing a sounding or held voice: drop its key/pedal state
+    // first (the envelope keeps running until the new note re-inits it)
+    voices[note].keydown = false;
+    voices[note].sustained = false;
+    voices[note].sostenuted = false;
+    voices[note].held = false;
+
+    if (hold)
+    {
+      bool held_key_down = false;
+      for (uint8_t i = 0; i < getMaxNotes(); i++)
+      {
+        if (voices[i].keydown && voices[i].held)
+        {
+          held_key_down = true;
+          break;
+        }
+      }
+      if (!held_key_down)
+      {
+        for (uint8_t i = 0; i < getMaxNotes(); i++)
+        {
+          if (voices[i].held)
+          {
+            voices[i].dx7_note->keyup();
+            voices[i].held = false;
+          }
+        }
+      }
+    }
+    currentNote = (note + 1) % used_notes;
+    if (trigger_lfo)
+      lfo.keydown();
+
+    voices[note].midi_note = pitch;
+    voices[note].velocity = velo;
+    voices[note].sustained = sustain;
+    voices[note].sostenuted = false;
+    voices[note].held = hold;
+    voices[note].keydown = true;
+    voices[note].keydown_seq = next_keydown_seq++;
+    int32_t srcnote = (previousKeyDown >= 0) ? previousKeyDown : pitch;
+    // was this slot sounding before the steal? avoid resetting the
+    // oscillators of a still ringing voice (click)
+    const bool voice_steal = voices[note].dx7_note->isPlaying();
+    voices[note].dx7_note->init(data, pitch, velo, srcnote, porta, &controllers);
+    if (data[136])
+    {
+      if (!voice_steal)
         voices[note].dx7_note->oscSync();
-      voices[note].key_pressed_timer = millis();
-      keydown_counter++;
-      break;
     }
     else
     {
-      keydown_counter++;
+      // without oscillator sync, another voice at the same pitch hands
+      // over its phase: two identical oscillators would otherwise
+      // cancel each other out unpredictably
+      for (uint8_t i = 0; i < used_notes; i++)
+      {
+        if (i != note && voices[i].dx7_note->isPlaying() && voices[i].midi_note == pitch)
+        {
+          voices[note].dx7_note->transferPhase(*voices[i].dx7_note);
+          break;
+        }
+      }
     }
-    note = (note + 1) % used_notes;
+    voices[note].key_pressed_timer = millis();
   }
 
-  if ( monoMode ) {
+  if (monoMode) {
     for (uint8_t i = 0; i < used_notes; i++) {
       if ( voices[i].live ) {
         // all keys are up, only transfer signal
@@ -781,6 +871,8 @@ void Dexed::resetControllers(void)
 {
   controllers.values_[kControllerPitch] = 0x2000;
   controllers.values_[kControllerPitchRange] = 0;
+  controllers.values_[kControllerPitchRangeUp] = 0;
+  controllers.values_[kControllerPitchRangeDn] = 0;
   controllers.values_[kControllerPitchStep] = 0;
   controllers.values_[kControllerPortamentoGlissando] = 0;
 
@@ -1022,7 +1114,11 @@ void Dexed::setPBController(uint8_t pb_range, uint8_t pb_step)
   pb_range = constrain(pb_range, 0, 12);
   pb_step = constrain(pb_step, 0, 12);
 
+  // the DX7 function parameter is symmetric: both directions get the
+  // same range
   controllers.values_[kControllerPitchRange] = pb_range;
+  controllers.values_[kControllerPitchRangeUp] = pb_range;
+  controllers.values_[kControllerPitchRangeDn] = pb_range;
   controllers.values_[kControllerPitchStep] = pb_step;
 
   controllers.refresh();
@@ -1523,6 +1619,12 @@ bool Dexed::setSdexFunctionParam(uint16_t param, uint8_t value)
     case SDEX_FUNC_GAIN:
       setGain(value / 100.0f);
       return (true);
+    case SDEX_FUNC_PB_RANGE_UP:
+      controllers.values_[kControllerPitchRangeUp] = constrain(value, 0, 12);
+      return (true);
+    case SDEX_FUNC_PB_RANGE_DN:
+      controllers.values_[kControllerPitchRangeDn] = constrain(value, 0, 12);
+      return (true);
     default:
       if (param >= SDEX_FUNC_WAVEFORM_OP && param < SDEX_FUNC_WAVEFORM_OP + 6)
       {
@@ -1596,6 +1698,12 @@ bool Dexed::getSdexFunctionParam(uint16_t param, uint8_t* value)
     }
     case SDEX_FUNC_GAIN:
       *value = (uint8_t)lroundf(constrain(getGain(), 0.0f, 1.27f) * 100.0f);
+      return (true);
+    case SDEX_FUNC_PB_RANGE_UP:
+      *value = (uint8_t)constrain(controllers.values_[kControllerPitchRangeUp], 0, 12);
+      return (true);
+    case SDEX_FUNC_PB_RANGE_DN:
+      *value = (uint8_t)constrain(controllers.values_[kControllerPitchRangeDn], 0, 12);
       return (true);
     default:
       if (param >= SDEX_FUNC_WAVEFORM_OP && param < SDEX_FUNC_WAVEFORM_OP + 6)
@@ -1703,7 +1811,8 @@ int16_t Dexed::getFunctionStateSysex(uint8_t* buffer, uint16_t size)
       SDEX_FUNC_UNISON_DETUNE + 10, SDEX_FUNC_UNISON_DETUNE + 11,
       SDEX_FUNC_UNISON_DETUNE + 12, SDEX_FUNC_UNISON_DETUNE + 13,
       SDEX_FUNC_UNISON_DETUNE + 14, SDEX_FUNC_UNISON_DETUNE + 15,
-      SDEX_FUNC_VELOCITY_SCALE, SDEX_FUNC_GAIN};
+      SDEX_FUNC_VELOCITY_SCALE, SDEX_FUNC_GAIN,
+      SDEX_FUNC_PB_RANGE_UP, SDEX_FUNC_PB_RANGE_DN};
   const uint8_t count = sizeof(params) / sizeof(params[0]);
 
   uint16_t i = 0;
@@ -1713,8 +1822,8 @@ int16_t Dexed::getFunctionStateSysex(uint8_t* buffer, uint16_t size)
   buffer[i++] = 0x43;
   buffer[i++] = 0x00 | (sysex_dump_device & 0x0f);
   buffer[i++] = DEXED_SDEX_FORMAT;
-  buffer[i++] = 0x00;            // byte count 72 as 7-bit MSB/LSB pair
-  buffer[i++] = 72;
+  buffer[i++] = 0x00;            // byte count 76 as 7-bit MSB/LSB pair
+  buffer[i++] = 76;
   buffer[i] = DEXED_SDEX_MSG_FUNCTION_STATE;
   checksum -= buffer[i++];
   buffer[i] = count;
@@ -2229,12 +2338,38 @@ void Dexed::setPitchbendRange(uint8_t range)
 {
   range = constrain(range, 0, 12);
 
+  // symmetric: both directions get the same range
   controllers.values_[kControllerPitchRange] = range;
+  controllers.values_[kControllerPitchRangeUp] = range;
+  controllers.values_[kControllerPitchRangeDn] = range;
+}
+
+void Dexed::setPitchbendRange(uint8_t range_up, uint8_t range_dn)
+{
+  range_up = constrain(range_up, 0, 12);
+  range_dn = constrain(range_dn, 0, 12);
+
+  controllers.values_[kControllerPitchRangeUp] = range_up;
+  controllers.values_[kControllerPitchRangeDn] = range_dn;
+  // the symmetric mirror is the lower of the two: the equal-range case
+  // (the only case the DX7 function parameter can express) reads back
+  // identically
+  controllers.values_[kControllerPitchRange] = (range_up == range_dn) ? range_up : 0;
 }
 
 uint8_t Dexed::getPitchbendRange(void)
 {
   return (controllers.values_[kControllerPitchRange]);
+}
+
+uint8_t Dexed::getPitchbendRangeUp(void)
+{
+  return (controllers.values_[kControllerPitchRangeUp]);
+}
+
+uint8_t Dexed::getPitchbendRangeDn(void)
+{
+  return (controllers.values_[kControllerPitchRangeDn]);
 }
 
 void Dexed::setPitchbendStep(uint8_t step)

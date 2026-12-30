@@ -251,7 +251,12 @@ public:
     bool get_normalizer() { return dexed_.getOutputStage(); }
 
     void set_pitchbend_range(uint8_t range) { dexed_.setPitchbendRange(range); }
+    void set_pitchbend_range2(uint8_t range_up, uint8_t range_dn) {
+      dexed_.setPitchbendRange(range_up, range_dn);
+    }
     uint8_t get_pitchbend_range() { return dexed_.getPitchbendRange(); }
+    uint8_t get_pitchbend_range_up() { return dexed_.getPitchbendRangeUp(); }
+    uint8_t get_pitchbend_range_dn() { return dexed_.getPitchbendRangeDn(); }
 
     void set_op_mode(uint8_t op, uint8_t mode) { dexed_.setOPMode(op, mode); }
     uint8_t get_op_mode(uint8_t op) { return dexed_.getOPMode(op); }
@@ -528,8 +533,16 @@ PYBIND11_MODULE(_synth_dexed, m) {
              "deprecated alias of set_output_stage")
         .def("get_normalizer", &PyDexed::get_normalizer,
              "deprecated alias of get_output_stage")
-        .def("set_pitchbend_range", &PyDexed::set_pitchbend_range, py::arg("range"))
-        .def("get_pitchbend_range", &PyDexed::get_pitchbend_range)
+        .def("set_pitchbend_range", &PyDexed::set_pitchbend_range, py::arg("range"),
+             "symmetric pitch bend range in semitones (0-12, both directions)")
+        .def("set_pitchbend_range2", &PyDexed::set_pitchbend_range2,
+             py::arg("range_up"), py::arg("range_dn"),
+             "asymmetric pitch bend range: separate semitone range for "
+             "bend up and bend down (0-12 each)")
+        .def("get_pitchbend_range", &PyDexed::get_pitchbend_range,
+             "symmetric pitch bend range (0 = the two directions differ)")
+        .def("get_pitchbend_range_up", &PyDexed::get_pitchbend_range_up)
+        .def("get_pitchbend_range_dn", &PyDexed::get_pitchbend_range_dn)
         .def("set_op_mode", &PyDexed::set_op_mode, py::arg("op"), py::arg("mode"))
         .def("get_op_mode", &PyDexed::get_op_mode, py::arg("op"))
         .def("set_op_output_level", &PyDexed::set_op_output_level, py::arg("op"), py::arg("level"))

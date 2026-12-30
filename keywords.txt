@@ -92,6 +92,8 @@ setPitchbend	KEYWORD2
 getPitchbend	KEYWORD2
 setPitchbendRange	KEYWORD2
 getPitchbendRange	KEYWORD2
+getPitchbendRangeUp	KEYWORD2
+getPitchbendRangeDn	KEYWORD2
 setPitchbendStep	KEYWORD2
 getPitchbendStep	KEYWORD2
 setModWheelRange	KEYWORD2

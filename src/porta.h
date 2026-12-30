@@ -25,6 +25,8 @@ struct Porta {
     static void init_sr(FRAC_NUM sampleRate);
     static bool initDone;
     static int32_t rates[128];
+    // glissando runs on its own (slower) rate table
+    static int32_t rates_glissando[128];
 };
 
 #endif
