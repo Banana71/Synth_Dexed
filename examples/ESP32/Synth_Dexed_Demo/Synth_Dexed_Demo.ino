@@ -35,6 +35,15 @@
 
 #include <dexed.h>
 
+// The ESP32 (Xtensa LX6 @ 240 MHz) renders about 7 voices of the engine
+// in one 2.9 ms audio block with the full signal chain - 8 or more
+// overlapping voices run into sustained xruns = distortion, and keep
+// the IDLE task of the audio core from running (task watchdog!). The
+// engine is constructed with that voice count, so the unison stack and
+// the adaptive polyphony section cap themselves at getMaxNotes() as
+// well. The polyphony section's cpu% log shows the real headroom.
+#define DEMO_MAX_NOTES 7
+
 #include <SynthDexedDemo.h>
 
 // ----------------------------------------------------------------------
@@ -51,9 +60,8 @@
 #define BLOCK_TIME_US (1000000 / (44100 / RENDER_CHUNK))
 
 // ----------------------------------------------------------------------
-// The engine: 16 voices, so the densest walls play everywhere.
-// getSamples() is protected, so the sketch exposes it through a small
-// subclass - the same trick the Python binding uses.
+// The engine: the voice count above is what this board renders in real
+// time with the full signal chain.
 // ----------------------------------------------------------------------
 
 class DexedEsp32 : public Dexed {
@@ -66,8 +74,17 @@ static DexedEsp32 dexed(DEMO_MAX_NOTES, SAMPLE_RATE);
 
 // ----------------------------------------------------------------------
 // Audio task (core 0): render -> I2S (stereo, the mono sample goes to
-// L+R), and measure the render time per chunk - the demo's CPU load
+// L+R), and measure the render time per chunk - the demo's CPU load.
+//
+// Priority 2 keeps the task above the ESP32 IDLE task (0) but BELOW
+// the system tasks (esp_timer & co): the blocking i2s.write() waits
+// for the DMA buffer on every block and thereby yields the CPU, so
+// IDLE0 always runs and feeds its task watchdog - as long as the render
+// load stays under 100%, which the voice cap below guarantees.
 // ----------------------------------------------------------------------
+
+#define AUDIO_TASK_PRIORITY 2
+#define AUDIO_TASK_CORE 0
 
 static I2SClass i2s(I2S_NUM_0);
 
@@ -90,7 +107,8 @@ static void audioTask(void* /*unused*/) {
     }
 
     // blocking: waits until the DMA buffers have room, so this task
-    // runs at exactly the sample rate
+    // runs at exactly the sample rate (and yields the CPU while
+    // waiting - IDLE0 is fed, the watchdog stays quiet)
     i2s.write(stereo, sizeof(stereo));
   }
 }
@@ -135,14 +153,21 @@ void setup() {
   Serial.println();
   Serial.println("starting the audio task ...");
 
+  // NOTE: do not disable the core 0 task watchdog here. The IDLE task
+  // is subscribed to it by the framework, and after disableCore0WDT()
+  // its idle hook still calls esp_task_wdt_reset() - flooding the
+  // console with "task not found". With the voice cap above, the render
+  // load stays well under 100%, so IDLE0 always runs and feeds the
+  // watchdog itself.
+
   // the engine default is MKI; the program sets the engine per section,
   // but the audio task starts rendering before the first event
   dexed.setEngineType(0);  // MSFA
 
   initI2S();
 
-  xTaskCreatePinnedToCore(audioTask, "i2s-audio", 8192, nullptr, 10, nullptr,
-                          0);
+  xTaskCreatePinnedToCore(audioTask, "i2s-audio", 8192, nullptr,
+                          AUDIO_TASK_PRIORITY, nullptr, AUDIO_TASK_CORE);
 
   demo.begin(&dexed, &host);
 }

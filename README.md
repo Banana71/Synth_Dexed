@@ -95,6 +95,12 @@ and prints the identical program. After changing the program run
     pio run -t upload               # wiring: see the README next to the sketch
     pio device monitor              # 115200 baud
 
+The ESP32 demo builds the engine with 6 voices (the LX6 @ 240 MHz renders
+that in real time with the full signal chain, leaving the IDLE task —
+and with it the task watchdog — enough room); the audio task runs on
+core 0 at priority 2 and yields the CPU to IDLE0 in every block via the
+blocking I2S write.
+
 ### Raspberry Pi Pico / Pico 2 (GY-PCM5102A I2S DAC)
 
     cd examples/Pico/Synth_Dexed_Demo
