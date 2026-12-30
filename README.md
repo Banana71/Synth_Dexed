@@ -112,6 +112,20 @@ blocking I2S write.
                                     # BOOTSEL while plugging in
     pio device monitor              # 115200 baud
 
+### Daisy Seed (onboard codec)
+
+    cd examples/Daisy/Synth_Dexed_Demo
+    pio run -t upload               # hold BOOT, tap RESET first (DFU flash,
+                                    # see the README next to the sketch)
+    pio device monitor              # 115200 baud
+
+No wiring at all: audio comes out of the Seed's headphone jack (or the
+`AUDIO OUT L/R` pins) via the onboard codec, the narration goes over
+USB. The Seed's codec/SAI clocks have no 44.1 kHz — this is the one
+platform where the engine runs at 48 kHz (all lookup tables are
+constructed for that rate, so pitch and envelope times stay correct).
+The STM32H750's internal flash is only 128 KB (~94% used by the demo).
+
 ### Python (plays via PyAudio, or renders a WAV)
 
     cd python
@@ -132,12 +146,16 @@ file and loads every voice through the central MIDI dispatcher.
 suite drives the engine API directly, renders its own audio and prints a
 PASS/FAIL list over the serial console (reset the board to run it again).
 
-    cd examples/{Teensy,ESP32,Pico}/Synth_Dexed_Test
-    pio run -t upload              # Teensy: -e teensy41; Pico: -e rpipico2
+    cd examples/{Teensy,ESP32,Pico,Daisy}/Synth_Dexed_Test
+    pio run -t upload              # Teensy: -e teensy41; Pico: -e rpipico2;
+                                    # Daisy: hold BOOT, tap RESET first
     pio device monitor             # 115200 baud — the PASS/FAIL list
 
 The Teensy 3.5/3.6 are too tight on RAM for the offline render buffers
-(~60 KB); the suite targets the Teensy 4.x, ESP32 and Pico 1/2.
+(~60 KB); the suite targets the Teensy 4.x, ESP32, Pico 1/2 and the
+Daisy Seed. The engine under test always runs at 44100 Hz (like the
+Python suite its expectations are calibrated on), independent of the
+board's codec rate.
 
 ## Python bindings
 
