@@ -121,6 +121,20 @@ The bank voices come from `patches/RitCh1.syx`. On the firmware side they are
 embedded (`examples/common/demo_voice_bank.h`); the python demo reads the
 file and loads every voice through the central MIDI dispatcher.
 
+## The hardware test suite (Synth_Dexed_Test)
+
+`examples/common/SynthDexedTest.h` mirrors the Python test suite
+(`python/tests/`) as a self-checking firmware run: no wiring needed, the
+suite drives the engine API directly, renders its own audio and prints a
+PASS/FAIL list over the serial console (reset the board to run it again).
+
+    cd examples/{Teensy,ESP32,Pico}/Synth_Dexed_Test
+    pio run -t upload              # Teensy: -e teensy41; Pico: -e rpipico2
+    pio device monitor             # 115200 baud — the PASS/FAIL list
+
+The Teensy 3.5/3.6 are too tight on RAM for the offline render buffers
+(~60 KB); the suite targets the Teensy 4.x, ESP32 and Pico 1/2.
+
 ## Python bindings
 
 A pybind11-based Python package lives in `python/`. It runs the same
