@@ -1,1 +1,1 @@
-- MIDI CC matrix (with external sources and/or perhaps with own LFOs as source?)
+- MIDI CC matrix (with external MIDI sources and/or perhaps with own LFOs as source?)
