@@ -341,6 +341,7 @@ that are not part of a voice:
 | 35 | gain | 0–127 → 0.00–1.27 (value / 100; default 1.00 = 100) |
 | 36 | pitch bend range up | 0–12 semitones (default 0, set with `setPitchbendRange`) |
 | 37 | pitch bend range down | 0–12 semitones (default 0, set with `setPitchbendRange`) |
+| 38 | mono priority | 0 = lowest note, 1 = highest note (default), 2 = last pressed |
 
 Rules:
 
@@ -348,8 +349,8 @@ Rules:
   unknown parameter numbers are rejected with status -17.
 - The scales are chosen so every factory default round trips exactly
   (10.5 dB, −20 dBFS, 8:1, 5 ms, 200 ms, gain 1.0).
-- Parameter numbers 9, 38+ are reserved; parameter addresses up to 511
-  exist via the `gg` high bits, but only 0–37 are defined today and
+- Parameter numbers 9, 39+ are reserved; parameter addresses up to 511
+  exist via the `gg` high bits, but only 0–38 are defined today and
   only 0–127 can travel in a function state dump.
 - Python: the constants are exported as `SDEX_FUNC_*` from the
   `_synth_dexed` module (also reachable via the `Dexed` wrapper).

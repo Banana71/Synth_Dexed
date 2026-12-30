@@ -107,11 +107,11 @@ enum DexedCCControls {
 // Buffer size for getVoiceExtraSysex().
 #define DEXED_MIDI_SYSEX_VOICE_EXTRA 16
 
-// SDEX function state dump: F0 43 0n 7D 00 4C <type=4> <count=37>
-// <37 x (param, value)> <cs> F7. The answer to a function state dump
+// SDEX function state dump: F0 43 0n 7D 00 4E <type=4> <count=38>
+// <38 x (param, value)> <cs> F7. The answer to a function state dump
 // request (format 0x7d, status 501) and itself a receivable message
 // (status 620). Buffer size for getFunctionStateSysex().
-#define DEXED_MIDI_SYSEX_FUNCTION_STATE 84
+#define DEXED_MIDI_SYSEX_FUNCTION_STATE 86
 
 // Complete DX7 32-voice bank bulk dump (VBD/VMEM): F0 43 0n 09 20 00
 // <32 x 128 packed voices> <checksum> F7. Buffer sizes for
@@ -234,6 +234,14 @@ enum VELOCITY_SCALES {
   MIDI_VELOCITY_SCALING_DX7II
 };
 
+// mono mode note priority: which held note keeps the voice (and which
+// silent note receives it on a keyup handover)
+enum DEXED_MONO_PRIORITY {
+  MONO_PRIORITY_LOW = 0,   // lowest held note
+  MONO_PRIORITY_HIGH = 1,  // highest held note (the historical behaviour)
+  MONO_PRIORITY_LAST = 2   // most recently pressed note
+};
+
 enum ENGINES {
   MSFA,
   MKI,
@@ -264,7 +272,8 @@ enum DexedSdexFunctionParams {
   SDEX_FUNC_VELOCITY_SCALE = 34,// 0/1/2 (off/DX7/DX7II)
   SDEX_FUNC_GAIN = 35,          // 0-127 -> 0.00..1.27
   SDEX_FUNC_PB_RANGE_UP = 36,   // 0-12 semitones (pitch bend up)
-  SDEX_FUNC_PB_RANGE_DN = 37    // 0-12 semitones (pitch bend down)
+  SDEX_FUNC_PB_RANGE_DN = 37,   // 0-12 semitones (pitch bend down)
+  SDEX_FUNC_MONO_PRIORITY = 38  // 0 low, 1 high, 2 last (DexedMonoPriority)
 };
 
 class Dexed
@@ -278,6 +287,8 @@ class Dexed
     void deactivate(void);
     bool getMonoMode(void);
     void setMonoMode(bool mode);
+    void setMonoPriority(uint8_t priority);
+    uint8_t getMonoPriority(void);
     void setUnison(uint8_t voices, const int8_t *detunes = nullptr);
     uint8_t getUnison(void);
     int8_t getUnisonDetune(uint8_t voice);
@@ -578,6 +589,7 @@ class Dexed
     bool sostenuto;
     bool hold;
     bool monoMode;
+    uint8_t mono_priority;
     uint8_t unison_voices;
     int8_t unison_detune[16];
     uint8_t op_waveform_[6];      // TX81Z operator waveforms 0..7, 8 = custom
@@ -612,6 +624,8 @@ class Dexed
     void processMidiSysexEnd(void);
     void getSamples(int16_t* buffer, uint16_t n_samples);
     void unisonKeydown(uint8_t pitch, uint8_t velo, int32_t srcnote, int32_t porta);
+    // the held voice that owns the mono mode sound (mono priority), -1 if no key is down
+    int16_t findMonoPriorityVoice(void) const;
     bool use_compressor;
     bool use_output_stage;
     OutputStage output_stage;

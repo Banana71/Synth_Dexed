@@ -18,6 +18,8 @@ activate	KEYWORD2
 deactivate	KEYWORD2
 getMonoMode	KEYWORD2
 setMonoMode	KEYWORD2
+setMonoPriority	KEYWORD2
+getMonoPriority	KEYWORD2
 setUnison	KEYWORD2
 getUnison	KEYWORD2
 getUnisonDetune	KEYWORD2

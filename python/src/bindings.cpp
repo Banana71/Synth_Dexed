@@ -258,6 +258,9 @@ public:
     uint8_t get_pitchbend_range_up() { return dexed_.getPitchbendRangeUp(); }
     uint8_t get_pitchbend_range_dn() { return dexed_.getPitchbendRangeDn(); }
 
+    void set_mono_priority(uint8_t priority) { dexed_.setMonoPriority(priority); }
+    uint8_t get_mono_priority() { return dexed_.getMonoPriority(); }
+
     void set_op_mode(uint8_t op, uint8_t mode) { dexed_.setOPMode(op, mode); }
     uint8_t get_op_mode(uint8_t op) { return dexed_.getOPMode(op); }
 
@@ -543,6 +546,10 @@ PYBIND11_MODULE(_synth_dexed, m) {
              "symmetric pitch bend range (0 = the two directions differ)")
         .def("get_pitchbend_range_up", &PyDexed::get_pitchbend_range_up)
         .def("get_pitchbend_range_dn", &PyDexed::get_pitchbend_range_dn)
+        .def("set_mono_priority", &PyDexed::set_mono_priority, py::arg("priority"),
+             "mono mode note priority: 0 = lowest note, 1 = highest note, "
+             "2 = last pressed note")
+        .def("get_mono_priority", &PyDexed::get_mono_priority)
         .def("set_op_mode", &PyDexed::set_op_mode, py::arg("op"), py::arg("mode"))
         .def("get_op_mode", &PyDexed::get_op_mode, py::arg("op"))
         .def("set_op_output_level", &PyDexed::set_op_output_level, py::arg("op"), py::arg("level"))
@@ -675,4 +682,7 @@ PYBIND11_MODULE(_synth_dexed, m) {
     m.attr("SDEX_FUNC_UNISON_DETUNE") = py::int_(static_cast<int>(SDEX_FUNC_UNISON_DETUNE));
     m.attr("SDEX_FUNC_VELOCITY_SCALE") = py::int_(static_cast<int>(SDEX_FUNC_VELOCITY_SCALE));
     m.attr("SDEX_FUNC_GAIN") = py::int_(static_cast<int>(SDEX_FUNC_GAIN));
+    m.attr("SDEX_FUNC_PB_RANGE_UP") = py::int_(static_cast<int>(SDEX_FUNC_PB_RANGE_UP));
+    m.attr("SDEX_FUNC_PB_RANGE_DN") = py::int_(static_cast<int>(SDEX_FUNC_PB_RANGE_DN));
+    m.attr("SDEX_FUNC_MONO_PRIORITY") = py::int_(static_cast<int>(SDEX_FUNC_MONO_PRIORITY));
 }

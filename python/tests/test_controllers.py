@@ -462,6 +462,102 @@ def test_no_keys_down_retriggers_lfo(synth):
     assert synth.get_num_notes_playing() == 0
 
 
+# ------------------------------------------------------------------ mono mode
+
+def sounding_note(dexed, seconds=0.15):
+    """the f0 of what actually sounds (the mono priority decides which
+    of the held notes is live)."""
+    return f0(render_seconds(dexed, seconds))
+
+
+def test_mono_high_priority_is_the_default(synth):
+    synth.set_mono_mode(True)
+    assert synth.get_mono_priority() == 1  # MONO_PRIORITY_HIGH
+    synth.keydown(60, 100)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 261.63)) < 25.0
+
+    # a lower note is pressed while C4 is held: C4 keeps sounding
+    synth.keydown(48, 100)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 261.63)) < 25.0
+
+    # a higher note takes over immediately
+    synth.keydown(72, 100)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 523.25)) < 25.0
+
+    # releasing it hands the voice back to the highest remaining held
+    # note (C4, the lower one stayed held but silent)
+    synth.keyup(72)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 261.63)) < 25.0
+
+
+def test_mono_low_priority(synth):
+    synth.set_mono_mode(True)
+    synth.set_mono_priority(0)  # MONO_PRIORITY_LOW
+    synth.keydown(60, 100)
+    render_seconds(synth, 0.1)
+    synth.keydown(72, 100)  # higher note: stays silent
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 261.63)) < 25.0
+
+    # releasing C4 hands the voice over to the held higher note
+    synth.keyup(60)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 523.25)) < 25.0
+
+
+def test_mono_last_priority(synth):
+    synth.set_mono_mode(True)
+    synth.set_mono_priority(2)  # MONO_PRIORITY_LAST
+    synth.keydown(60, 100)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 261.63)) < 25.0
+
+    # every new key takes over, regardless of its pitch
+    synth.keydown(48, 100)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 130.81)) < 25.0
+
+    synth.keydown(72, 100)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 523.25)) < 25.0
+
+    # and the handover follows the key order, not the pitch
+    synth.keyup(72)
+    render_seconds(synth, 0.1)
+    assert abs(cents_between(sounding_note(synth), 130.81)) < 25.0
+
+
+def test_mono_priority_clamps_and_roundtrip(synth):
+    synth.set_mono_priority(200)
+    assert synth.get_mono_priority() == 2
+    synth.set_mono_priority(0)
+    assert synth.get_mono_priority() == 0
+
+
+def test_mono_sustain_holds_the_live_note(synth):
+    """sustain + mono: the released priority note keeps sounding under
+    the pedal and hands the voice over only when the pedal goes up."""
+    synth.set_mono_mode(True)
+    synth.set_sustain(True)
+    synth.keydown(60, 100)
+    render_seconds(synth, 0.1)
+    synth.keydown(72, 100)
+    render_seconds(synth, 0.1)
+    synth.keyup(72)
+    render_seconds(synth, 0.05)
+    # under the pedal the released note is still the sounding one
+    assert synth.get_num_notes_playing() == 1
+    synth.set_sustain(False)
+    render_seconds(synth, 0.1)
+    # pedal up: the released note is gone, C4 (still held) takes over
+    assert synth.get_num_notes_playing() == 1
+    assert abs(cents_between(sounding_note(synth), 261.63)) < 25.0
+
+
 # ------------------------------------------------------------------ portamento / glissando
 
 @pytest.fixture

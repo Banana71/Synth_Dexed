@@ -112,7 +112,8 @@ all six operators.
 | `activate()` | Enable audio processing: panic + controller refresh. |
 | `deactivate()` | Disable audio processing (panic). |
 | `setMaxNotes(n)` / `getMaxNotes()` | Set/get the polyphony (1..16, default 4 on Teensy). Releases all notes when changed. |
-| `setMonoMode(bool)` / `getMonoMode()` | Monophonic mode with legato note stealing (highest note priority). Notes off on change. |
+| `setMonoMode(bool)` / `getMonoMode()` | Monophonic mode: every held key owns a voice slot, only the note with the mono priority sounds; on keyup the voice hands over to the remaining held note with the priority (legato state transfer). Notes off on change. |
+| `setMonoPriority(p)` / `getMonoPriority()` | Mono note priority: 0 = lowest held note, 1 = highest held note (default, the historical behaviour), 2 = last pressed note. |
 | `setUnison(voices, detunes = nullptr)` / `getUnison()` | Unison stack: up to `max_notes` voices per note, each detuned. `detunes` is an optional array of `voices` cent offsets (defaults grow symmetrically with the voice count). |
 | `setUnisonDetune(voice, cents)` / `getUnisonDetune(voice)` | Detune (cents) of one unison voice slot. |
 | `setNoteRefreshMode(bool)` | Note refresh mode: retrigger a re-struck note (`true`) or keep its envelope running (default). |

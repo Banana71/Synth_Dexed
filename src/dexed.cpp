@@ -106,6 +106,7 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
 
   used_notes=max_notes;
   setMonoMode(false);
+  mono_priority = MONO_PRIORITY_HIGH;
   // all 16 detune slots: setUnison() only fills the slots of the
   // current voice count, the rest must not carry garbage (the SDEX
   // function state dump reads every slot)
@@ -383,76 +384,12 @@ void Dexed::keydown(uint8_t pitch, uint8_t velo) {
     }
   }
 
-  if (monoMode)
+  // shared allocation for mono and poly: scored voice stealing like
+  // the original Dexed - +4 the voice is not playing (no carrier
+  // envelope active), +2 its key is up, +1 it holds the same pitch;
+  // ties go to the oldest keydown. One fused pass also decides whether
+  // the LFO has to retrigger (only when no voice is held).
   {
-    // mono keeps its own allocation: only a voice that is neither held
-    // nor sostenuted is reused, the oldest one wins the timer tiebreak
-    for (uint8_t i = 0; i <= used_notes; i++)
-    {
-      if (i == used_notes)
-        break;
-
-      if (!voices[note].keydown && !voices[note].sostenuted)
-      {
-        if (hold)
-        {
-          bool held_key_down = false;
-          for (uint8_t k = 0; k < getMaxNotes(); k++)
-          {
-            if (voices[k].keydown && voices[k].held)
-            {
-              held_key_down = true;
-              break;
-            }
-          }
-          if (!held_key_down)
-          {
-            for (uint8_t k = 0; k < getMaxNotes(); k++)
-            {
-              if (voices[k].held)
-              {
-                voices[k].dx7_note->keyup();
-                voices[k].held = false;
-              }
-            }
-          }
-        }
-        currentNote = (note + 1) % used_notes;
-        bool any_keydown = false;
-        for (uint8_t k = 0; k < used_notes; k++)
-        {
-          if (voices[k].keydown)
-          {
-            any_keydown = true;
-            break;
-          }
-        }
-        if (!any_keydown)
-          lfo.keydown();
-        voices[note].midi_note = pitch;
-        voices[note].velocity = velo;
-        voices[note].sustained = sustain;
-        voices[note].sostenuted = false;
-        voices[note].held = hold;
-        voices[note].keydown = true;
-        int32_t srcnote = (previousKeyDown >= 0) ? previousKeyDown : pitch;
-        voices[note].dx7_note->init(data, pitch, velo, srcnote, porta, &controllers);
-        if (data[136])
-          voices[note].dx7_note->oscSync();
-        voices[note].key_pressed_timer = millis();
-        voices[note].keydown_seq = next_keydown_seq++;
-        break;
-      }
-      note = (note + 1) % used_notes;
-    }
-  }
-  else
-  {
-    // polyphonic voice stealing, scored like the original Dexed:
-    // +4 the voice is not playing (no carrier envelope active),
-    // +2 its key is up, +1 it holds the same pitch; ties go to the
-    // oldest keydown. One fused pass also decides whether the LFO has
-    // to retrigger (only when no voice is held).
     bool trigger_lfo = true;
     int best = -1;
     int best_score = -1;
@@ -534,7 +471,8 @@ void Dexed::keydown(uint8_t pitch, uint8_t velo) {
     {
       // without oscillator sync, another voice at the same pitch hands
       // over its phase: two identical oscillators would otherwise
-      // cancel each other out unpredictably
+      // cancel each other out unpredictably (in mono the state transfer
+      // below overwrites the phase anyway)
       for (uint8_t i = 0; i < used_notes; i++)
       {
         if (i != note && voices[i].dx7_note->isPlaying() && voices[i].midi_note == pitch)
@@ -547,21 +485,27 @@ void Dexed::keydown(uint8_t pitch, uint8_t velo) {
     voices[note].key_pressed_timer = millis();
   }
 
-  if (monoMode) {
-    for (uint8_t i = 0; i < used_notes; i++) {
-      if ( voices[i].live ) {
-        // all keys are up, only transfer signal
-        if ( ! voices[i].keydown ) {
-          voices[i].live = false;
-          voices[note].dx7_note->transferSignal(*voices[i].dx7_note);
-          break;
-        }
-        if ( voices[i].midi_note < pitch ) {
-          voices[i].live = false;
+  if (monoMode)
+  {
+    // mono uses the same scored allocation as poly: every held key
+    // owns a voice slot, only the one with the mono priority sounds
+    // (findMonoPriorityVoice). The new note stays silent if a held
+    // note has priority over it.
+    if (findMonoPriorityVoice() != (int16_t)note)
+      return;
+
+    for (uint8_t i = 0; i < used_notes; i++)
+    {
+      if (i != note && voices[i].live)
+      {
+        voices[i].live = false;
+        // legato if the previous key is still down, else only
+        // transfer the signal (phases included)
+        if (voices[i].keydown)
           voices[note].dx7_note->transferState(*voices[i].dx7_note);
-          break;
-        }
-        return;
+        else
+          voices[note].dx7_note->transferSignal(*voices[i].dx7_note);
+        break;
       }
     }
   }
@@ -596,18 +540,12 @@ void Dexed::keyup(uint8_t pitch) {
   }
 
   if ( monoMode ) {
-    int8_t highNote = -1;
-    uint8_t target = 0;
-    for (int8_t i = 0; i < used_notes; i++) {
-      if ( voices[i].keydown && voices[i].midi_note > highNote ) {
-        target = i;
-        highNote = voices[i].midi_note;
-      }
-    }
-
-    if ( highNote != -1 && voices[note].live ) {
+    // hand the voice over to the held note with the mono priority
+    // (the released voice's keydown was cleared above, so it is no
+    // longer a candidate)
+    int16_t target = findMonoPriorityVoice();
+    if ( target >= 0 && voices[note].live ) {
       voices[note].live = false;
-      voices[note].key_pressed_timer = 0;
       voices[target].live = true;
       voices[target].dx7_note->transferState(*voices[note].dx7_note);
     }
@@ -656,6 +594,40 @@ void Dexed::setMonoMode(bool mode) {
 
   notesOff();
   monoMode = mode;
+}
+
+void Dexed::setMonoPriority(uint8_t priority) {
+  mono_priority = constrain(priority, MONO_PRIORITY_LOW, MONO_PRIORITY_LAST);
+}
+
+uint8_t Dexed::getMonoPriority(void) {
+  return mono_priority;
+}
+
+// the held voice that owns the mono mode sound, -1 if no key is down
+int16_t Dexed::findMonoPriorityVoice(void) const {
+  int16_t best = -1;
+  for (uint8_t i = 0; i < used_notes; i++) {
+    if (!voices[i].keydown)
+      continue;
+    if (best < 0) {
+      best = i;
+      continue;
+    }
+
+    const bool newer = voices[i].keydown_seq > voices[best].keydown_seq;
+    bool better = newer; // MONO_PRIORITY_LAST
+    if (mono_priority == MONO_PRIORITY_LOW)
+      better = voices[i].midi_note < voices[best].midi_note
+               || (voices[i].midi_note == voices[best].midi_note && newer);
+    else if (mono_priority == MONO_PRIORITY_HIGH)
+      better = voices[i].midi_note > voices[best].midi_note
+               || (voices[i].midi_note == voices[best].midi_note && newer);
+
+    if (better)
+      best = i;
+  }
+  return best;
 }
 
 void Dexed::setUnison(uint8_t voices, const int8_t *detunes) {
@@ -1625,6 +1597,9 @@ bool Dexed::setSdexFunctionParam(uint16_t param, uint8_t value)
     case SDEX_FUNC_PB_RANGE_DN:
       controllers.values_[kControllerPitchRangeDn] = constrain(value, 0, 12);
       return (true);
+    case SDEX_FUNC_MONO_PRIORITY:
+      setMonoPriority(constrain(value, MONO_PRIORITY_LOW, MONO_PRIORITY_LAST));
+      return (true);
     default:
       if (param >= SDEX_FUNC_WAVEFORM_OP && param < SDEX_FUNC_WAVEFORM_OP + 6)
       {
@@ -1704,6 +1679,9 @@ bool Dexed::getSdexFunctionParam(uint16_t param, uint8_t* value)
       return (true);
     case SDEX_FUNC_PB_RANGE_DN:
       *value = (uint8_t)constrain(controllers.values_[kControllerPitchRangeDn], 0, 12);
+      return (true);
+    case SDEX_FUNC_MONO_PRIORITY:
+      *value = getMonoPriority();
       return (true);
     default:
       if (param >= SDEX_FUNC_WAVEFORM_OP && param < SDEX_FUNC_WAVEFORM_OP + 6)
@@ -1812,7 +1790,8 @@ int16_t Dexed::getFunctionStateSysex(uint8_t* buffer, uint16_t size)
       SDEX_FUNC_UNISON_DETUNE + 12, SDEX_FUNC_UNISON_DETUNE + 13,
       SDEX_FUNC_UNISON_DETUNE + 14, SDEX_FUNC_UNISON_DETUNE + 15,
       SDEX_FUNC_VELOCITY_SCALE, SDEX_FUNC_GAIN,
-      SDEX_FUNC_PB_RANGE_UP, SDEX_FUNC_PB_RANGE_DN};
+      SDEX_FUNC_PB_RANGE_UP, SDEX_FUNC_PB_RANGE_DN,
+      SDEX_FUNC_MONO_PRIORITY};
   const uint8_t count = sizeof(params) / sizeof(params[0]);
 
   uint16_t i = 0;
@@ -1822,8 +1801,8 @@ int16_t Dexed::getFunctionStateSysex(uint8_t* buffer, uint16_t size)
   buffer[i++] = 0x43;
   buffer[i++] = 0x00 | (sysex_dump_device & 0x0f);
   buffer[i++] = DEXED_SDEX_FORMAT;
-  buffer[i++] = 0x00;            // byte count 76 as 7-bit MSB/LSB pair
-  buffer[i++] = 76;
+  buffer[i++] = 0x00;            // byte count 78 as 7-bit MSB/LSB pair
+  buffer[i++] = 78;
   buffer[i] = DEXED_SDEX_MSG_FUNCTION_STATE;
   checksum -= buffer[i++];
   buffer[i] = count;
