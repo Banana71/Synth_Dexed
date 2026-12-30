@@ -57,7 +57,7 @@
 #define NUM_VOICE_PARAMETERS 156
 
 // Control numbers of processMidi()'s dispatch table, indexed by
-// CC_MOD_WHEEL .. CC_FILTER_RESONANCE (see setCCMapping()). The map
+// CC_MOD_WHEEL .. CC_ALL_NOTES_OFF (see setCCMapping()). The map
 // can be remapped at runtime; 0 = unmapped.
 enum DexedCCControls {
   CC_MOD_WHEEL = 0,
@@ -67,6 +67,8 @@ enum DexedCCControls {
   CC_SUSTAIN,
   CC_PORTAMENTO_MODE,
   CC_SOSTENUTO,
+  CC_COMPRESSOR,
+  CC_OUTPUT_STAGE,
   CC_FILTER_CUTOFF,
   CC_FILTER_RESONANCE,
   CC_ALL_SOUND_OFF,
@@ -82,16 +84,34 @@ enum DexedCCControls {
 
 // Synth_Dexed private extension blocks (Yamaha header, format
 // DEXED_SDEX_FORMAT - a real DX7 ignores unknown formats silently).
-// Layout version in the first payload byte: a receiver that does not
-// know a version rejects the block (-15) without touching its state,
-// so parameters can be added by bumping the version.
+// Every SDEX block starts with a 14 bit byte count followed by a
+// message type byte; a receiver that does not know the type rejects
+// the block (-15) without touching its state, so new messages can be
+// added any time. See docs/FORMATS.md for the full family.
 #define DEXED_SDEX_FORMAT 0x7d
-#define DEXED_SDEX_VERSION 1
 
-// SDEX voice extension: F0 43 0n 7D 00 03 <version> <op_enable>
-// <reserved> <cs> F7 - carries the operator enable byte that does not
-// fit into the 155 byte VCED. Buffer size for getVoiceExtraSysex().
-#define DEXED_MIDI_SYSEX_VOICE_EXTRA 11
+// SDEX message types (the byte after the byte count)
+#define DEXED_SDEX_MSG_VOICE_EXT_V1   1  // operator enable (the original block)
+#define DEXED_SDEX_MSG_VOICE_EXT_V2   2  // + the 6 TX81Z operator waveforms
+#define DEXED_SDEX_MSG_CUSTOM_WAVE    3  // upload of a 256 point custom table
+#define DEXED_SDEX_MSG_FUNCTION_STATE 4  // all SDEX function parameters
+
+// the voice extension type this build emits (v2 carries the waveforms)
+#define DEXED_SDEX_VERSION DEXED_SDEX_MSG_VOICE_EXT_V2
+
+// SDEX voice extension v2: F0 43 0n 7D 00 08 <type=2> <op_enable>
+// <wf OP6> <wf OP5> <wf OP4> <wf OP3> <wf OP2> <wf OP1> <cs> F7 -
+// carries the operator enable byte that does not fit into the 155
+// byte VCED plus the TX81Z waveform of every operator (global state
+// that survives voice loads, so it travels with the bundle).
+// Buffer size for getVoiceExtraSysex().
+#define DEXED_MIDI_SYSEX_VOICE_EXTRA 16
+
+// SDEX function state dump: F0 43 0n 7D 00 48 <type=4> <count=35>
+// <35 x (param, value)> <cs> F7. The answer to a function state dump
+// request (format 0x7d, status 501) and itself a receivable message
+// (status 620). Buffer size for getFunctionStateSysex().
+#define DEXED_MIDI_SYSEX_FUNCTION_STATE 80
 
 // Complete DX7 32-voice bank bulk dump (VBD/VMEM): F0 43 0n 09 20 00
 // <32 x 128 packed voices> <checksum> F7. Buffer sizes for
@@ -221,6 +241,27 @@ enum ENGINES {
 
 //==============================================================================
 
+// SDEX function parameters: the "group 3" parameter changes
+// (F0 43 1n gg pp vv F7) and the function state dump address the same
+// table - see docs/FORMATS.md for ranges and scales.
+enum DexedSdexFunctionParams {
+  SDEX_FUNC_ENGINE_TYPE = 0,      // 0=MSFA, 1=MKI, 2=OPL
+  SDEX_FUNC_OUTPUT_STAGE = 1,    // 0/1
+  SDEX_FUNC_COMPRESSOR = 2,      // 0/1
+  SDEX_FUNC_COMP_PRE_GAIN = 3,   // 0-84 -> 0..21 dB in 0.25 dB
+  SDEX_FUNC_COMP_THRESHOLD = 4, // 0-60 -> 0..-60 dBFS
+  SDEX_FUNC_COMP_RATIO = 5,     // 10-160 -> 1.0..16.0 (value x10)
+  SDEX_FUNC_COMP_ATTACK = 6,    // 0-99 -> 1..100 ms
+  SDEX_FUNC_COMP_RELEASE = 7,   // 0-127 -> 10..1280 ms in 10 ms
+  SDEX_FUNC_COMP_MAKEUP = 8,    // 0-84 -> 0..21 dB in 0.25 dB
+  SDEX_FUNC_WAVEFORM_OP = 10,   // + data op 0..5 (OP6..OP1): 0-7, 8=custom
+  SDEX_FUNC_MONO = 16,          // 0/1
+  SDEX_FUNC_UNISON_VOICES = 17, // 1-16 (clamped to max notes)
+  SDEX_FUNC_UNISON_DETUNE = 18, // + slot 0..15: 0-126 -> -63..+63 cents
+  SDEX_FUNC_VELOCITY_SCALE = 34,// 0/1/2 (off/DX7/DX7II)
+  SDEX_FUNC_GAIN = 35           // 0-127 -> 0.00..1.27
+};
+
 class Dexed
 {
   public:
@@ -298,6 +339,22 @@ class Dexed
     // length (DEXED_MIDI_SYSEX_VOICE_DUMP) or -1 if the buffer is
     // smaller than that.
     int16_t getVoiceSysex(uint8_t* buffer, uint16_t size);
+
+    // Apply/read one SDEX function parameter (value in the SysEx scale,
+    // clamped to the documented range - see DexedSdexFunctionParams and
+    // docs/FORMATS.md). Returns false for an unknown parameter (nothing
+    // is touched). Used by the group 3 parameter changes and the
+    // function state dump.
+    bool setSdexFunctionParam(uint16_t param, uint8_t value);
+    bool getSdexFunctionParam(uint16_t param, uint8_t* value);
+
+    // Build the complete SDEX function state dump (message type 4,
+    // 35 parameters as (param, value) pairs): the answer to a function
+    // state dump request (F0 43 2n 7D F7, status 501) and itself a
+    // receivable message (status 620). Same buffer and device echo
+    // conventions as getVoiceSysex() (buffer size
+    // DEXED_MIDI_SYSEX_FUNCTION_STATE).
+    int16_t getFunctionStateSysex(uint8_t* buffer, uint16_t size);
 
     // Build the SDEX voice extension block (11 bytes, format 0x7d) of
     // the current voice: it carries the operator enable byte

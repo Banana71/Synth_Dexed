@@ -371,10 +371,12 @@ static void freshSynth(void) {
   synth.setMasterTune(0);
   synth.setTranspose(24);
   // the TX81Z waveform is a global per-instance setting that survives
-  // voice loads - reset all operators to the sine so every check starts
-  // from a defined timbre
-  for (uint8_t op = 0; op < 6; op++)
+  // voice loads - reset all operators to the sine (and drop uploaded
+  // custom tables) so every check starts from a defined timbre
+  for (uint8_t op = 0; op < 6; op++) {
+    synth.clearCustomWave(op);
     synth.setWaveform(op, 0);
+  }
   // reset the MIDI parser state: a 0xf6 (tune request) is a system
   // common byte - it cancels the running status and any partial message
   // without dispatching anything (0xf1..0xf7 are unused otherwise). The
@@ -514,15 +516,16 @@ static void testMidi(void) {
   synth.setMidiChannel(0);
 
   freshSynth();
-  static const int8_t defaultCC[12][2] = {
+  static const int8_t defaultCC[14][2] = {
       {CC_MOD_WHEEL, 1},      {CC_BREATH, 2},
       {CC_FOOT, 4},           {CC_PORTAMENTO_TIME, 5},
       {CC_SUSTAIN, 64},       {CC_PORTAMENTO_MODE, 65},
-      {CC_SOSTENUTO, 66},     {CC_FILTER_CUTOFF, 74},
+      {CC_SOSTENUTO, 66},     {CC_COMPRESSOR, 12},
+      {CC_OUTPUT_STAGE, 13},  {CC_FILTER_CUTOFF, 74},
       {CC_FILTER_RESONANCE, 71}, {CC_ALL_SOUND_OFF, 120},
       {CC_RESET_ALL_CONTROLLERS, 121}, {CC_ALL_NOTES_OFF, 123}};
   bool ccOk = true;
-  for (int i = 0; i < 12; i++)
+  for (int i = 0; i < 14; i++)
     if (synth.getCCMapping((uint8_t)defaultCC[i][0]) != defaultCC[i][1])
       ccOk = false;
   expect(ccOk, "default CC map intact");
@@ -577,6 +580,27 @@ static void testMidi(void) {
   noteOff(60);
   expect(dark < bright * 0.5f, "cutoff CC darkens the tone");
   expect(open > dark, "cutoff CC opens again");
+
+  // CC 12/13 switch the compressor and the output stage (>= 64 = on,
+  // like every switch CC)
+  freshSynth();
+  synth.setCompressor(true);
+  synth.setOutputStage(true);
+  cc(12, 0);
+  expectEq(synth.getCompressor(), 0, "CC 12 switches the compressor off");
+  cc(12, 64);
+  expectEq(synth.getCompressor(), 1, "CC 12 >= 64 switches it on");
+  cc(13, 0);
+  expectEq(synth.getOutputStage(), 0, "CC 13 switches the output stage off");
+  cc(13, 100);
+  expectEq(synth.getOutputStage(), 1, "CC 13 >= 64 switches it on");
+  // remapped like every control: CC_COMPRESSOR -> 30
+  synth.setCCMapping(CC_COMPRESSOR, 30);
+  cc(12, 0);
+  expectEq(synth.getCompressor(), 1, "unmapped CC 12 does nothing");
+  cc(30, 0);
+  expectEq(synth.getCompressor(), 0, "remapped CC 30 switches the compressor");
+  synth.setCCMapping(CC_COMPRESSOR, 12);  // restore
 }
 
 // ---------------------------------------------------------------------
@@ -1260,6 +1284,230 @@ static void testPitch(void) {
 }
 
 // ---------------------------------------------------------------------
+// SDEX function parameters: group 3 parameter changes, the function
+// state dump and the custom wave upload (python/tests/test_midi.py,
+// see docs/FORMATS.md)
+// ---------------------------------------------------------------------
+
+// F0 43 1n gg pp vv F7 with group 3 in the group byte
+static uint16_t sdexParamMessage(uint16_t param, uint8_t value,
+                                 uint8_t* msg) {
+  msg[0] = 0xf0;
+  msg[1] = 0x43;
+  msg[2] = 0x10;
+  msg[3] = (uint8_t)((3 << 2) | (param >> 7));
+  msg[4] = param & 0x7f;
+  msg[5] = value;
+  msg[6] = 0xf7;
+  return 7;
+}
+
+static void testSdexFunctions(void) {
+  testGroup("sdex function");
+
+  // ---- group 3 parameter changes ----
+  freshSynth();
+  uint8_t msg[8];
+  sdexParamMessage(SDEX_FUNC_ENGINE_TYPE, 1, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getLastSysexStatus(), 700, "engine type param status 700");
+  expectEq(synth.getEngineType(), 1, "engine type param sets MKI");
+  sdexParamMessage(SDEX_FUNC_OUTPUT_STAGE, 0, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getOutputStage(), 0, "output stage param");
+  sdexParamMessage(SDEX_FUNC_COMPRESSOR, 0, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getCompressor(), 0, "compressor param");
+  sdexParamMessage(SDEX_FUNC_COMP_PRE_GAIN, 84, msg);
+  synth.processMidi(msg, 7);
+  expect(synth.getCompressorPreGain_dB() > 20.9f,
+         "pre-gain param 84 = 21 dB");
+  sdexParamMessage(SDEX_FUNC_WAVEFORM_OP + 5, 4, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getWaveform(5), 4, "waveform param sets OP1");
+  sdexParamMessage(SDEX_FUNC_UNISON_VOICES, 8, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getUnison(), 8, "unison voices param");
+  sdexParamMessage(SDEX_FUNC_UNISON_DETUNE, 100, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getUnisonDetune(0), 37, "unison detune param (+37 cents)");
+  sdexParamMessage(SDEX_FUNC_GAIN, 75, msg);
+  synth.processMidi(msg, 7);
+  expect(synth.getGain() > 0.74f && synth.getGain() < 0.76f,
+         "gain param 75 = 0.75");
+
+  // values are clamped, not rejected
+  freshSynth();
+  sdexParamMessage(SDEX_FUNC_ENGINE_TYPE, 7, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getEngineType(), 2, "engine type clamps to OPL");
+  sdexParamMessage(SDEX_FUNC_UNISON_VOICES, 99, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getUnison(), 16, "unison clamps to max notes");
+
+  // unknown parameters are rejected
+  freshSynth();
+  sdexParamMessage(9, 5, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getLastSysexStatus(), -17, "unknown function param (-17)");
+  sdexParamMessage(36, 5, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getLastSysexStatus(), -17, "param beyond the table (-17)");
+
+  // ---- function state dump: request, answer, round trip ----
+  freshSynth();
+  sdexParamMessage(SDEX_FUNC_ENGINE_TYPE, 2, msg);
+  synth.processMidi(msg, 7);
+  sdexParamMessage(SDEX_FUNC_WAVEFORM_OP + 5, 6, msg);
+  synth.processMidi(msg, 7);
+  sdexParamMessage(SDEX_FUNC_UNISON_VOICES, 4, msg);
+  synth.processMidi(msg, 7);
+
+  const uint8_t request[] = {0xf0, 0x43, 0x20, 0x7d, 0xf7};
+  synth.processMidi(request, 5);
+  expectEq(synth.getLastSysexStatus(), 501,
+           "function state dump request status 501");
+
+  static uint8_t state[DEXED_MIDI_SYSEX_FUNCTION_STATE];
+  int16_t stateLen = synth.getFunctionStateSysex(state, sizeof(state));
+  expectEq(stateLen, DEXED_MIDI_SYSEX_FUNCTION_STATE,
+           "function state dump length 80");
+  expect(state[6] == 4 && state[7] == 35,
+         "function state dump: type 4, 35 parameters");
+
+  // feed the dump into a fresh instance: the state mirrors
+  freshSynth();
+  expectEq(synth.processMidi(state, stateLen), 1,
+           "function state dump dispatches as one message");
+  expectEq(synth.getLastSysexStatus(), 620, "function state applied (620)");
+  expectEq(synth.getEngineType(), 2, "state dump mirrors the engine type");
+  expectEq(synth.getWaveform(5), 6, "state dump mirrors the waveform");
+  expectEq(synth.getUnison(), 4, "state dump mirrors the unison count");
+  // byte-stable round trip
+  static uint8_t state2[DEXED_MIDI_SYSEX_FUNCTION_STATE];
+  int16_t state2Len = synth.getFunctionStateSysex(state2, sizeof(state2));
+  expect(state2Len == stateLen && memcmp(state, state2, stateLen) == 0,
+         "function state round trip is byte-stable");
+
+  // checksum error
+  static uint8_t corrupt[DEXED_MIDI_SYSEX_FUNCTION_STATE];
+  memcpy(corrupt, state, stateLen);
+  corrupt[stateLen - 2] ^= 0x01;
+  synth.processMidi(corrupt, stateLen);
+  expectEq(synth.getLastSysexStatus(), -16, "function state checksum (-16)");
+
+  // ---- custom wave upload: 256 Q30 points as 5 x 7-bit groups ----
+  initSquareTable();
+  {
+    // F0 43 0n 7D <len> <type=3> <op> <1280 bytes> <cs> F7 = 1289 bytes
+    static uint8_t upload[2 + 1280];
+    upload[0] = 3;  // message type
+    upload[1] = 5;  // operator 5 (OP1)
+    for (uint16_t p = 0; p < 256; p++) {
+      int32_t v = testSquareQ30[p];
+      uint8_t* b = upload + 2 + p * 5;
+      b[0] = v & 0x7f;
+      b[1] = (v >> 7) & 0x7f;
+      b[2] = (v >> 14) & 0x7f;
+      b[3] = (v >> 21) & 0x7f;
+      b[4] = (v >> 28) & 0x0f;
+    }
+    static uint8_t waveMsg[4 + 2 + sizeof(upload) + 2];
+    uint16_t n = 0;
+    waveMsg[n++] = 0xf0;
+    waveMsg[n++] = 0x43;
+    waveMsg[n++] = 0x00;
+    waveMsg[n++] = DEXED_SDEX_FORMAT;
+    waveMsg[n++] = (uint8_t)(sizeof(upload) >> 7);  // byte count 1282
+    waveMsg[n++] = (uint8_t)(sizeof(upload) & 0x7f);
+    memcpy(waveMsg + n, upload, sizeof(upload));
+    n += sizeof(upload);
+    uint8_t cs = 0;
+    for (uint16_t i = 0; i < sizeof(upload); i++)
+      cs -= upload[i];
+    waveMsg[n++] = cs & 0x7f;
+    waveMsg[n++] = 0xf7;
+
+    freshSynth();
+    expectEq(synth.processMidi(waveMsg, n), 1,
+             "custom wave upload dispatches as one message");
+    expectEq(synth.getLastSysexStatus(), 610,
+             "custom wave upload status 610");
+    expectEq(synth.getWaveform(5), 8,
+             "custom wave upload selects waveform 8");
+    // the uploaded square is clearly louder than the sine
+    synth.keydown(60, 100);
+    float squareRms = rmsAfter(0.3f);
+    synth.keyup(60);
+    renderSilently(0.2f);
+    synth.setWaveform(5, 0);
+    synth.keydown(60, 100);
+    float sineRms = rmsAfter(0.3f);
+    synth.keyup(60);
+    expect(squareRms > sineRms * 1.3f,
+           "uploaded square sounds louder than the sine");
+
+    // a bad operator byte is rejected (mutate the operator byte inside
+    // waveMsg and fix the checksum over the waveMsg payload)
+    waveMsg[7] = 6;
+    uint8_t cs2 = 0;
+    for (uint16_t i = 0; i < sizeof(upload); i++)
+      cs2 -= waveMsg[6 + i];
+    waveMsg[6 + sizeof(upload)] = cs2 & 0x7f;
+    synth.processMidi(waveMsg, n);
+    expectEq(synth.getLastSysexStatus(), -15,
+             "custom wave with a bad operator rejected (-15)");
+  }
+
+  // ---- SDEX voice extension v2: the waveforms travel with the voice ----
+  freshSynth();
+  for (uint8_t op = 0; op < 6; op++)
+    synth.setWaveform(op, op + 1);  // different shape per operator
+  synth.setVoiceDataElement(155, 0x15);
+  static uint8_t ext[DEXED_MIDI_SYSEX_VOICE_EXTRA];
+  int16_t extLen = synth.getVoiceExtraSysex(ext, sizeof(ext));
+  expectEq(extLen, DEXED_MIDI_SYSEX_VOICE_EXTRA,
+           "voice extension v2 length 16");
+  expect(ext[6] == DEXED_SDEX_MSG_VOICE_EXT_V2,
+         "voice extension v2 message type");
+
+  freshSynth();
+  synth.processMidi(ext, extLen);
+  expectEq(synth.getLastSysexStatus(), 600, "voice extension v2 status 600");
+  bool wfOk = true;
+  for (uint8_t op = 0; op < 6; op++)
+    if (synth.getWaveform(op) != op + 1)
+      wfOk = false;
+  expect(wfOk, "voice extension v2 applies the waveforms");
+  expectEq(synth.getVoiceDataElement(155), 0x15,
+           "voice extension v2 applies the operator enable");
+
+  // the v1 block (operator enable only) is still accepted
+  {
+    const uint8_t payload[] = {0x01, 0x0A, 0x00};
+    uint8_t v1[11];
+    v1[0] = 0xf0;
+    v1[1] = 0x43;
+    v1[2] = 0x00;
+    v1[3] = DEXED_SDEX_FORMAT;
+    v1[4] = 0x00;
+    v1[5] = 0x03;
+    memcpy(v1 + 6, payload, 3);
+    uint8_t cs = 0;
+    for (int i = 0; i < 3; i++)
+      cs -= payload[i];
+    v1[9] = cs & 0x7f;
+    v1[10] = 0xf7;
+    synth.processMidi(v1, 11);
+    expectEq(synth.getLastSysexStatus(), 600, "v1 block still status 600");
+    expectEq(synth.getVoiceDataElement(155), 0x0A,
+             "v1 block applies the operator enable");
+    expectEq(synth.getWaveform(0), 1,
+             "v1 block leaves the waveforms untouched");
+  }
+}
+
+// ---------------------------------------------------------------------
 // portamento glide tests (test_controllers.py, mono fixture)
 // ---------------------------------------------------------------------
 
@@ -1395,6 +1643,7 @@ static void runSynthDexedTests(void) {
 
   testMidi();
   testSysex();
+  testSdexFunctions();
   testUnison();
   testWaveforms();
   testPitch();

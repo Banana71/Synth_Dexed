@@ -11,9 +11,13 @@ Note On/Off, Control Change, Channel Aftertouch, Pitch Bend and the original
 DX7 SysEx formats: 1-voice bulk dump (VCED, 163 bytes, loaded immediately),
 32-voice bank dump (4104 bytes, checksum-validated), parameter change
 (F0 43 1n gg pp vv F7, voice parameters 0-155 and function parameters 64-77)
-and the 1-voice dump request (F0 43 2n 00 F7, answer with `getVoiceSysex()`,
-see `getLastSysexStatus()`). DX7II-only formats (ACED/AMEM/PMEM) are
-rejected.
+and the dump requests (F0 43 2n 00/7D F7, answered with `getVoiceSysex()` /
+`getFunctionStateSysex()`, see `getLastSysexStatus()`). DX7II-only formats
+(ACED/AMEM/PMEM) are rejected. The private SDEX extension (format 0x7d)
+carries the rest: the operator enable + TX81Z waveforms per voice, the
+upload of custom waveform tables and the "group 3" function parameters
+(engine type, output stage, compressor, waveforms, mono, unison, velocity
+scale, gain) — see [docs/FORMATS.md](docs/FORMATS.md#sdex).
 
 ## License
 MicroDexed is licensed on the GPL v3. The msfa component (acronym for music synthesizer for android, see https://github.com/google/music-synthesizer-for-android) stays on the Apache 2.0 license to able to collaborate between projects.
@@ -162,6 +166,8 @@ the MIDI standard "sound controller" numbers for the filter):
 | 2 | `CC_BREATH` | breath controller |
 | 4 | `CC_FOOT` | foot controller |
 | 5 | `CC_PORTAMENTO_TIME` | portamento time (0 = off) |
+| 12 | `CC_COMPRESSOR` | Q24 compressor (>= 64 = on) |
+| 13 | `CC_OUTPUT_STAGE` | DX7 voice DAC quantization (>= 64 = on) |
 | 64 | `CC_SUSTAIN` | sustain pedal (>= 64 = on) |
 | 65 | `CC_PORTAMENTO_MODE` | portamento on/off |
 | 66 | `CC_SOSTENUTO` | sostenuto pedal |

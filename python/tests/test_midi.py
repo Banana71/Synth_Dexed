@@ -26,6 +26,8 @@ import numpy as np
 import pytest
 from Synth_Dexed_Demo import (
     CC_ALL_NOTES_OFF,
+    CC_COMPRESSOR,
+    CC_OUTPUT_STAGE,
     CC_FILTER_CUTOFF,
     CC_FILTER_RESONANCE,
     CC_SOSTENUTO,
@@ -486,12 +488,13 @@ def test_sdex_voice_extra_roundtrip(synth, bank_data):
     synth.set_voice_data_element(155, 0x15)  # operator enable 0b010101
 
     msg = synth.get_voice_extra_sysex()
-    assert len(msg) == 11
+    assert len(msg) == 16
     assert msg[0] == 0xF0 and msg[1] == 0x43
-    assert msg[3] == 0x7D and msg[4:6] == bytes([0x00, 0x03])
-    assert msg[6] == 1  # SDEX layout version
-    assert msg[7] == 0x15 and msg[8] == 0  # op enable + reserved
-    assert msg[-2] == syx_checksum(msg[6:9]) and msg[-1] == 0xF7
+    assert msg[3] == 0x7D and msg[4:6] == bytes([0x00, 0x08])
+    assert msg[6] == 2  # SDEX message type 2 (voice extension v2)
+    assert msg[7] == 0x15  # operator enable
+    assert list(msg[8:14]) == [synth.get_waveform(op) for op in range(6)]
+    assert msg[-2] == syx_checksum(msg[6:14]) and msg[-1] == 0xF7
 
     other = Dexed(16, SR)
     other.process_midi(voice_dump(packed))
@@ -519,10 +522,38 @@ def test_sdex_extra_order_independent(bank_data):
     assert bytes(a.get_voice_data()) == bytes(b.get_voice_data())
 
 
+def test_sdex_v2_carries_waveforms(synth):
+    """the v2 block applies the TX81Z waveforms (global state that
+    survives voice loads, so it travels with the bundle)"""
+    for op, wf in enumerate([1, 2, 3, 4, 5, 6]):
+        synth.set_waveform(op, wf)
+    msg = synth.get_voice_extra_sysex()
+    assert list(msg[8:14]) == [1, 2, 3, 4, 5, 6]
+
+    other = Dexed(16, SR)
+    other.process_midi(msg)
+    assert other.get_last_sysex_status() == 600
+    assert [other.get_waveform(op) for op in range(6)] == [1, 2, 3, 4, 5, 6]
+
+
+def test_sdex_v1_block_still_works(synth):
+    """the original v1 block (operator enable only) is still accepted"""
+    payload = bytes([0x01, 0x0A, 0x00])  # type 1, op enable 0x0A, reserved
+    msg = bytes([0xF0, 0x43, 0x00, 0x7D, 0x00, 0x03]) + payload
+    msg += bytes([syx_checksum(payload), 0xF7])
+
+    synth.process_midi(msg)
+    assert synth.get_last_sysex_status() == 600
+    assert synth.get_voice_data()[155] == 0x0A
+    # the waveforms were not touched
+    assert synth.get_waveform(0) == 0
+
+
 def test_sdex_unknown_version_rejected(synth):
     before = bytes(synth.get_voice_data())
-    bad = bytes([0xF0, 0x43, 0x00, 0x7D, 0x00, 0x03, 0x02, 0x3F, 0x00])
-    bad += bytes([syx_checksum(bad[6:9]), 0xF7])  # version 2
+    payload = bytes([0x63, 0x3F, 0x00])  # unknown type 99
+    bad = bytes([0xF0, 0x43, 0x00, 0x7D, 0x00, 0x03]) + payload
+    bad += bytes([syx_checksum(payload), 0xF7])
 
     synth.process_midi(bad)
     assert synth.get_last_sysex_status() == -15
@@ -683,3 +714,177 @@ def test_cc_unmap_and_filter_ccs(synth):
     assert dark < bright * 0.5, "cutoff CC must darken the tone"
     synth.process_midi(cc(74, 127))
     assert rms(render_seconds(synth, 0.4)) > dark  # open again
+
+
+# ---------------------------------------------------------------------
+# SDEX function parameters: group 3 parameter changes, the function
+# state dump and the custom wave upload (see docs/FORMATS.md)
+# ---------------------------------------------------------------------
+
+def sdex_param_change(param, value, device=0):
+    """F0 43 1n gg pp vv F7 with group 3 in the group byte"""
+    gg = (3 << 2) | (param >> 7)
+    return bytes([0xF0, 0x43, 0x10 | device, gg, param & 0x7F, value, 0xF7])
+
+
+def sdex_message(payload):
+    """F0 43 0n 7D <byte count 14 bit> <payload...> <cs> F7"""
+    msg = bytes([0xF0, 0x43, 0x00, 0x7D, len(payload) >> 7, len(payload) & 0x7F])
+    msg += payload
+    return msg + bytes([syx_checksum(payload), 0xF7])
+
+
+def test_sdex_function_params_apply(synth):
+    synth.process_midi(sdex_param_change(0, 1))  # engine MKI
+    assert synth.get_last_sysex_status() == 700
+    assert synth.get_engine_type() == 1
+    synth.process_midi(sdex_param_change(1, 0))  # output stage off
+    assert synth.get_last_sysex_status() == 701
+    assert synth.get_output_stage() is False
+    synth.process_midi(sdex_param_change(2, 0))  # compressor off
+    assert synth.get_compressor() is False
+    synth.process_midi(sdex_param_change(3, 84))  # pre-gain 21 dB
+    assert abs(synth.get_compressor_pre_gain() - 21.0) < 0.01
+    synth.process_midi(sdex_param_change(4, 30))  # threshold -30 dBFS
+    assert abs(synth.get_compressor_threshold() + 30.0) < 0.01
+    synth.process_midi(sdex_param_change(5, 120))  # ratio 12.0
+    assert abs(synth.get_compressor_ratio() - 12.0) < 0.01
+    synth.process_midi(sdex_param_change(15, 4))  # waveform op 5 (OP1)
+    assert synth.get_waveform(5) == 4
+    synth.process_midi(sdex_param_change(17, 8))  # unison 8
+    assert synth.get_unison() == 8
+    synth.process_midi(sdex_param_change(18, 100))  # detune slot 0: +37
+    assert synth.get_unison_detune(0) == 37
+    synth.process_midi(sdex_param_change(34, 1))  # velocity scale DX7
+    synth.process_midi(sdex_param_change(35, 75))  # gain 0.75
+    assert abs(synth.get_gain() - 0.75) < 0.001
+
+
+def test_sdex_function_values_clamp(synth):
+    # values beyond the documented range are clamped, not rejected
+    synth.process_midi(sdex_param_change(0, 7))
+    assert synth.get_engine_type() == 2  # OPL
+    synth.process_midi(sdex_param_change(3, 200))
+    assert synth.get_compressor_pre_gain() <= 21.0
+    synth.process_midi(sdex_param_change(17, 99))
+    assert synth.get_unison() == 16
+
+
+def test_sdex_unknown_function_rejected(synth):
+    before = synth.get_engine_type()
+    for unknown in (9, 36, 100):
+        synth.process_midi(sdex_param_change(unknown, 5))
+        assert synth.get_last_sysex_status() == -17
+    assert synth.get_engine_type() == before  # nothing touched
+
+
+def test_sdex_function_state_roundtrip():
+    """the dump mirrors the engine state onto a fresh instance"""
+    a = Dexed(16, SR)
+    a.render(CHUNK)
+    a.process_midi(sdex_param_change(0, 2))   # OPL
+    a.process_midi(sdex_param_change(1, 0))   # output stage off
+    a.process_midi(sdex_param_change(3, 42))  # pre-gain 10.5 dB
+    a.process_midi(sdex_param_change(15, 6))  # waveform OP1 = 6
+    a.process_midi(sdex_param_change(17, 4))  # unison 4
+    a.process_midi(sdex_param_change(18, 90))  # detune slot 0 = +27
+    a.process_midi(sdex_param_change(35, 60))  # gain 0.6
+
+    state = a.get_function_state_sysex()
+    assert len(state) == 80
+    assert state[3] == 0x7D and state[6] == 4  # SDEX message type 4
+    assert state[7] == 35  # parameter count
+
+    b = Dexed(16, SR)
+    b.render(CHUNK)
+    assert b.process_midi(state) == 1
+    assert b.get_last_sysex_status() == 620
+    assert b.get_engine_type() == 2
+    assert b.get_output_stage() is False
+    assert abs(b.get_compressor_pre_gain() - 10.5) < 0.01
+    assert b.get_waveform(5) == 6
+    assert b.get_unison() == 4
+    assert b.get_unison_detune(0) == 27
+    assert abs(b.get_gain() - 0.6) < 0.001
+    # the round trip is byte-stable: b dumps the same message
+    assert b.get_function_state_sysex() == state
+
+
+def test_sdex_function_state_errors(synth):
+    # checksum error
+    state = bytearray(synth.get_function_state_sysex())
+    state[-2] ^= 0x01
+    synth.process_midi(bytes(state))
+    assert synth.get_last_sysex_status() == -16
+    # a dump with an unknown parameter is rejected as a whole (-17)
+    payload = bytes([4, 1, 9, 5])  # count 1, param 9 (unknown), value 5
+    synth.process_midi(sdex_message(payload))
+    assert synth.get_last_sysex_status() == -17
+
+
+def test_sdex_function_state_request(synth):
+    synth.process_midi(bytes([0xF0, 0x43, 0x20, 0x7D, 0xF7]))
+    assert synth.get_last_sysex_status() == 501
+
+
+def test_sdex_custom_wave_upload(synth):
+    """a 256 point Q30 table travels as 5 x 7-bit little endian groups
+    per point and is applied immediately (waveform 8 gets selected)"""
+    square = [1 << 30 if i < 128 else -(1 << 30) for i in range(256)]
+    payload = bytearray([3, 5])  # type 3, operator 5 (OP1)
+    for v in square:
+        payload += bytes([v & 0x7F, (v >> 7) & 0x7F, (v >> 14) & 0x7F,
+                          (v >> 21) & 0x7F, (v >> 28) & 0x0F])
+    msg = sdex_message(bytes(payload))
+
+    synth.process_midi(msg)
+    assert synth.get_last_sysex_status() == 610
+    assert synth.get_waveform(5) == 8  # the upload selected the table
+
+    # the table sounds: an uploaded square is louder than the sine
+    synth.keydown(60, 100)
+    square_rms = rms(render_seconds(synth, 0.3))
+    synth.keyup(60)
+    render_seconds(synth, 0.2)
+    synth.set_waveform(5, 0)
+    synth.keydown(60, 100)
+    sine_rms = rms(render_seconds(synth, 0.3))
+    synth.keyup(60)
+    assert square_rms > sine_rms * 1.3
+
+    # a bad operator byte is rejected
+    payload = bytes([3, 6]) + bytes(5 * 256)
+    synth.process_midi(sdex_message(payload))
+    assert synth.get_last_sysex_status() == -15
+
+
+def test_cc_compressor_and_output_stage_switch(synth):
+    """CC 12/13 switch the compressor and the output stage (>= 64 = on,
+    like every switch CC) and are remappable like every control"""
+    synth.set_compressor(True)
+    synth.set_output_stage(True)
+
+    synth.process_midi(cc(12, 0))
+    assert synth.get_compressor() is False
+    synth.process_midi(cc(12, 64))
+    assert synth.get_compressor() is True
+    synth.process_midi(cc(12, 63))
+    assert synth.get_compressor() is False  # below the switch threshold
+    synth.set_compressor(True)  # back on for the remap part below
+
+    synth.process_midi(cc(13, 0))
+    assert synth.get_output_stage() is False
+    synth.process_midi(cc(13, 100))
+    assert synth.get_output_stage() is True
+
+    # the default map: CC_COMPRESSOR -> 12, CC_OUTPUT_STAGE -> 13
+    assert synth.get_cc_mapping(CC_COMPRESSOR) == 12
+    assert synth.get_cc_mapping(CC_OUTPUT_STAGE) == 13
+
+    # remapping takes the CC away, like every control
+    synth.set_cc_mapping(CC_COMPRESSOR, 30)
+    synth.process_midi(cc(12, 0))
+    assert synth.get_compressor() is True  # old CC 12 unmapped
+    synth.process_midi(cc(30, 0))
+    assert synth.get_compressor() is False
+    synth.set_cc_mapping(CC_COMPRESSOR, 12)  # restore

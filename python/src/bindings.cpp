@@ -314,6 +314,14 @@ public:
         return py::bytes(reinterpret_cast<const char*>(buffer), len);
     }
 
+    py::bytes get_function_state_sysex() {
+        uint8_t buffer[DEXED_MIDI_SYSEX_FUNCTION_STATE];
+        int16_t len = dexed_.getFunctionStateSysex(buffer, sizeof(buffer));
+        if (len < 0)
+            throw std::runtime_error("building the function state dump failed");
+        return py::bytes(reinterpret_cast<const char*>(buffer), len);
+    }
+
     py::bytes get_bank_sysex(
             py::array_t<uint8_t, py::array::c_style | py::array::forcecast> voices) {
         py::buffer_info info = voices.request();
@@ -572,12 +580,19 @@ PYBIND11_MODULE(_synth_dexed, m) {
              "send it over MIDI as the answer to a dump request "
              "(F0 43 2n 00 F7, see get_last_sysex_status() == 500)")
         .def("get_voice_extra_sysex", &PyDexed::get_voice_extra_sysex,
-             "Build the SDEX voice extension block (11 bytes, format "
-             "0x7d) of the current voice: version, operator enable byte "
-             "(data[155]) and a reserved byte. Send it right after "
-             "get_voice_sysex(); a real DX7 ignores it. A received block "
-             "is applied immediately (status 600, see "
+             "Build the SDEX voice extension block (16 bytes, format "
+             "0x7d, message type 2) of the current voice: operator "
+             "enable byte (data[155]) and the TX81Z waveform of every "
+             "operator. Send it right after get_voice_sysex() when the "
+             "receiver is a Synth_Dexed; a real DX7 ignores it. A "
+             "received block is applied immediately (status 600, see "
              "get_last_sysex_status()) and survives later VCED loads")
+        .def("get_function_state_sysex", &PyDexed::get_function_state_sysex,
+             "Build the complete SDEX function state dump (message "
+             "type 4, 35 parameters as (param, value) pairs): the "
+             "answer to a function state dump request (F0 43 2n 7D F7, "
+             "status 501) and itself a receivable message (status 620). "
+             "Mirrors the engine state of the group 3 parameter changes")
         .def("get_bank_sysex", &PyDexed::get_bank_sysex, py::arg("voices"),
              "Build a complete DX7 32-voice bank bulk dump (VBD/VMEM, "
              "4104 bytes) from an (n, 156) uint8 array of unpacked "
@@ -619,6 +634,8 @@ PYBIND11_MODULE(_synth_dexed, m) {
     m.attr("CC_SUSTAIN") = py::int_(static_cast<int>(CC_SUSTAIN));
     m.attr("CC_PORTAMENTO_MODE") = py::int_(static_cast<int>(CC_PORTAMENTO_MODE));
     m.attr("CC_SOSTENUTO") = py::int_(static_cast<int>(CC_SOSTENUTO));
+    m.attr("CC_COMPRESSOR") = py::int_(static_cast<int>(CC_COMPRESSOR));
+    m.attr("CC_OUTPUT_STAGE") = py::int_(static_cast<int>(CC_OUTPUT_STAGE));
     m.attr("CC_FILTER_CUTOFF") = py::int_(static_cast<int>(CC_FILTER_CUTOFF));
     m.attr("CC_FILTER_RESONANCE") = py::int_(static_cast<int>(CC_FILTER_RESONANCE));
     m.attr("CC_ALL_SOUND_OFF") = py::int_(static_cast<int>(CC_ALL_SOUND_OFF));
@@ -627,4 +644,22 @@ PYBIND11_MODULE(_synth_dexed, m) {
 
     // Voice parameter constants
     m.attr("VOICE_SIZE") = py::int_(156);
+
+    // SDEX function parameter numbers (the "group 3" parameter
+    // changes and the function state dump address this table)
+    m.attr("SDEX_FUNC_ENGINE_TYPE") = py::int_(static_cast<int>(SDEX_FUNC_ENGINE_TYPE));
+    m.attr("SDEX_FUNC_OUTPUT_STAGE") = py::int_(static_cast<int>(SDEX_FUNC_OUTPUT_STAGE));
+    m.attr("SDEX_FUNC_COMPRESSOR") = py::int_(static_cast<int>(SDEX_FUNC_COMPRESSOR));
+    m.attr("SDEX_FUNC_COMP_PRE_GAIN") = py::int_(static_cast<int>(SDEX_FUNC_COMP_PRE_GAIN));
+    m.attr("SDEX_FUNC_COMP_THRESHOLD") = py::int_(static_cast<int>(SDEX_FUNC_COMP_THRESHOLD));
+    m.attr("SDEX_FUNC_COMP_RATIO") = py::int_(static_cast<int>(SDEX_FUNC_COMP_RATIO));
+    m.attr("SDEX_FUNC_COMP_ATTACK") = py::int_(static_cast<int>(SDEX_FUNC_COMP_ATTACK));
+    m.attr("SDEX_FUNC_COMP_RELEASE") = py::int_(static_cast<int>(SDEX_FUNC_COMP_RELEASE));
+    m.attr("SDEX_FUNC_COMP_MAKEUP") = py::int_(static_cast<int>(SDEX_FUNC_COMP_MAKEUP));
+    m.attr("SDEX_FUNC_WAVEFORM_OP") = py::int_(static_cast<int>(SDEX_FUNC_WAVEFORM_OP));
+    m.attr("SDEX_FUNC_MONO") = py::int_(static_cast<int>(SDEX_FUNC_MONO));
+    m.attr("SDEX_FUNC_UNISON_VOICES") = py::int_(static_cast<int>(SDEX_FUNC_UNISON_VOICES));
+    m.attr("SDEX_FUNC_UNISON_DETUNE") = py::int_(static_cast<int>(SDEX_FUNC_UNISON_DETUNE));
+    m.attr("SDEX_FUNC_VELOCITY_SCALE") = py::int_(static_cast<int>(SDEX_FUNC_VELOCITY_SCALE));
+    m.attr("SDEX_FUNC_GAIN") = py::int_(static_cast<int>(SDEX_FUNC_GAIN));
 }

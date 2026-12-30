@@ -14,9 +14,9 @@ T constrain(T amt, L low, H high) {
     return (amt < low) ? static_cast<T>(low) : ((amt > high) ? static_cast<T>(high) : amt);
 }
 
-static inline uint32_t millis() {
-    return 0;
-}
+// NOTE: no millis() here - synth.h provides the monotonic-clock
+// fallback for non-Arduino hosts itself; a second definition here
+// would collide with it in the same translation unit
 
 static inline void arm_fill_f32(float32_t value, float32_t *pDst, uint32_t blockSize) {
     for (uint32_t i = 0; i < blockSize; i++) {

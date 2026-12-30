@@ -18,6 +18,7 @@ this you should be able to read a `.syx` file byte by byte.
 6. [Parameter change (7 bytes)](#parameter-change)
 7. [Dump request (5 bytes)](#dump-request)
 8. [SDEX — Synth_Dexed extension (format 0x7d)](#sdex)
+   - [SDEX function parameters](#sdex-function-parameters)
 9. [Rejected formats (DX7II and TX81Z-specific)](#rejected-formats)
 10. [File formats (.syx)](#file-formats-syx)
 11. [Checksum rules](#checksum-rules)
@@ -118,8 +119,11 @@ is just as malformed as a parameter change with a bulk sub-status.
 | `0x09` | **VBD/VMEM** (Voice Bulk Data) | 0 (bulk) | 4096 = 32 × 128 | **4104** | 32 voices, **packed** — the bank | validated (status 200, payload via `getBankDump()`); built by `getBankSysex()`; single voices extracted by `getBankVoice()` |
 | `0x1n` group 0 | voice parameter change | 1 | 3 | 7 | one voice parameter number + value | applied (status 300+param) |
 | `0x1n` group 2 | function parameter change | 1 | 3 | 7 | one controller/function parameter (64–77) + value | applied (status 64..77) |
-| `0x2n` | dump request | 2 | 1 | 5 | the requested format ID (`0x00` = VCED) | status 500, answered with `getVoiceSysex()` |
-| `0x7d` | **SDEX** (Synth_Dexed Extension) | 0 (bulk) | 3 (version 1) | **11** | private per-voice extras (operator enable) | applied (status 600); built by `getVoiceExtraSysex()` |
+| `0x1n` group 3 | SDEX function parameter change | 1 | 3 | 7 | one Synth_Dexed engine setting + value | applied (status 700+param) |
+| `0x2n` | dump request | 2 | 1 | 5 | the requested format ID (`0x00` = VCED, `0x7d` = function state) | status 500 / 501, answered with `getVoiceSysex()` / `getFunctionStateSysex()` |
+| `0x7d` type 1/2 | **SDEX** voice extension | 0 (bulk) | 3 / 8 | **11 / 16** | private per-voice extras (operator enable, v2: + TX81Z waveforms) | applied (status 600); built by `getVoiceExtraSysex()` (v2) |
+| `0x7d` type 3 | SDEX custom wave upload | 0 (bulk) | 1282 | **1290** | one 256-point Q30 custom waveform table | applied (status 610) |
+| `0x7d` type 4 | SDEX function state | 0 (bulk) | 72 | **80** | all SDEX function parameters as (param, value) pairs | applied (status 620); built by `getFunctionStateSysex()` |
 | `0x05` / `0x06` / `0x19` / `0x7e` | ACED / AMEM / performance / PMEM | — | — | — | **DX7II-only** | rejected (status -13) |
 
 ---
@@ -192,6 +196,11 @@ F0 43 1n gg pp vv F7
   range/step, 67/68/69 portamento mode/glissando/time, 70/71 mod wheel
   range/assign, 72/73 foot, 74/75 breath, 76/77 after touch (assign
   bits: 1 = pitch, 2 = amp, 4 = EG bias). Status: the parameter number.
+- **SDEX function parameters** (`gg` group 3, private): the Synth_Dexed
+  engine settings that are not part of a voice — engine type, output
+  stage, compressor, TX81Z waveforms, mono, unison, velocity scale,
+  gain. Status: 700 + parameter. See [SDEX function
+  parameters](#sdex-function-parameters) for the table.
 
 ---
 
@@ -205,10 +214,16 @@ F0 43 2n ff F7
 
 `ff` is the requested format ID. The original DX7 answers a request
 for format `0x00` with the VCED dump of its current voice (this is how
-librarians fetch patches). Synth_Dexed accepts only the `0x00`
-request (status 500, the requesting device number is remembered) —
-the sketch answers by sending `getVoiceSysex()`. Requests for other
-formats are rejected (status -14; there is no bank memory to dump).
+librarians fetch patches). Synth_Dexed accepts two requests:
+
+| `ff` | Answer | Status |
+|------|--------|--------|
+| `0x00` | the 1-voice (VCED) dump: the sketch sends `getVoiceSysex()` (+ `getVoiceExtraSysex()` right after it) | 500 |
+| `0x7d` | the SDEX function state dump: the sketch sends `getFunctionStateSysex()` | 501 |
+
+The requesting device number is remembered and echoed in the answer.
+Requests for other formats are rejected (status -14; there is no bank
+memory to dump).
 
 ---
 
@@ -219,32 +234,123 @@ used by Yamaha) that carries everything a DX7 voice dump cannot. A
 real DX7 ignores unknown format IDs silently, so SDEX blocks can ride
 along any DX7-compatible data stream without harming hardware.
 
-```
-F0 43 0n 7D 00 03  <version>  <op_enable>  <reserved>  F7-terminated checksum...
-```
+Every SDEX block shares the same envelope:
 
-Concretely (11 bytes total):
+```
+F0 43 0n 7D <len_hi> <len_lo> <type> <payload...> <cs> F7
+```
 
 | Byte | Content |
 |------|---------|
-| 6 | SDEX layout **version** (currently 1, `DEXED_SDEX_VERSION`) |
-| 7 | operator enable byte, 6 bit (bit 0..5 = OP1..OP6) — the `data[155]` of the sender |
-| 8 | reserved (0) |
+| `0n` | sub-status 0 (bulk dump), device n |
+| `len_hi len_lo` | byte count of type + payload as a 14-bit MSB/LSB pair |
+| `type` | **message type** — the first counted payload byte |
+| `cs` | checksum over type + payload (see the [checksum rules](#checksum-rules)) |
+
+A receiver that does not know the message type (or the byte count
+does not match the type's layout) rejects the whole block cleanly
+(status -15) without touching its state — so new message types can be
+added any time. A checksum error is status -16.
+
+### Message types
+
+| Type | Name | Layout after the type byte | Status |
+|------|------|------------------------------|--------|
+| 1 | voice extension v1 | `<op_enable> <reserved>` (3 bytes counted) | 600 |
+| 2 | voice extension v2 | `<op_enable> <wf OP6> <wf OP5> <wf OP4> <wf OP3> <wf OP2> <wf OP1>` (8 bytes counted) | 600 |
+| 3 | custom wave upload | `<operator> <256 points x 5 bytes>` (1282 bytes counted) | 610 |
+| 4 | function state | `<count> <count x (param, value)>` (2 + 2*count bytes counted) | 620 |
+
+### Type 1 / 2: voice extension
+
+The operator enable byte (bit 0..5 = OP1..OP6 — the `data[155]` of
+the sender) is the only per-voice datum outside the 155-byte VCED
+layout. **v2** additionally carries the TX81Z waveform of every
+operator: the waveforms are instance-global state in Synth_Dexed
+(they survive voice loads), so they travel with the voice bundle to
+make it self-contained. Waveform numbers follow the [TX81Z shapes]
+(#tx81z-operator-waveforms) (0–7, 8 = custom table); waveform 8
+without an uploaded table falls back to 0 on the receiver, exactly
+like the API.
 
 Rules:
 
-- Send it **right after** the VCED dump of the same voice; it may also
-  arrive before it — the operator enable survives VCED loads, because
-  a VCED load only copies 155 bytes.
-- On reception it is applied immediately (status 600) and survives
-  later voice loads.
-- **Extensible:** the byte count field is 14 bit (up to 16383 bytes)
-  and the first payload byte is a version. Future parameters = new
-  version + longer payload; receivers that do not know the version
-  reject the block cleanly (status -15) without touching their state.
-- The TX81Z waveforms / custom tables are *not* per-voice data (they
-  are instance-global in Synth_Dexed) and therefore do not live in
-  this block.
+- Send the block **right after** the VCED dump of the same voice; it
+  may also arrive before it — both the operator enable and (v2) the
+  waveforms survive VCED loads, because a VCED load only copies 155
+  bytes.
+- On reception it is applied immediately (status 600).
+- Receivers that only know v1 reject a v2 block with -15 (nothing is
+  applied) — send a type-1 block to those (operator enable only).
+- `getVoiceExtraSysex()` builds the v2 block (16 bytes).
+
+### Type 3: custom wave upload
+
+Uploads one 256-point custom waveform table for one operator — the
+data path for waveform 8 (the parameter changes can only *select* it).
+
+- `<operator>`: 0–5 in the data operator order (OP6..OP1, like the
+  VCED parameters and the operator enable bits).
+- Each point is the int32 Q30 table sample split into **5 little-endian
+  7-bit groups**: `value = b0 | b1<<7 | b2<<14 | b3<<21 | b4<<28`
+  (b4 carries the low 4 bits). 256 x 5 = 1280 bytes.
+- Total message: 4 + 2 + 1282 + 2 = 1290 bytes (fits the standard
+  `DEXED_MIDI_SYSEX_MAX` receive buffer).
+- Applied immediately like `setCustomWave()` (which also selects
+  waveform 8 for that operator). Status 610.
+
+### Type 4: function state
+
+A bulk read/write of **all** SDEX function parameters at once: the
+answer to a [dump request](#dump-request) with format `0x7d` (status
+501, built by `getFunctionStateSysex()`, 80 bytes) and itself a
+receivable message (status 620).
+
+- `<count>` pairs of `<param> <value>` in ascending parameter order
+  (parameters 0–127 only — the dump cannot carry the group 3 address
+  space beyond 127).
+- On reception every pair is applied like a group 3 parameter change;
+  one unknown parameter rejects the whole block (status -17, nothing
+  is applied).
+- The dump is byte-stable: feeding a built dump back into the same
+  engine produces the identical message again.
+
+### SDEX function parameters
+
+The "group 3" parameter changes (`F0 43 1n gg pp vv F7` with group 3
+in `gg`, see [parameter change](#parameter-change)) and the function
+state dump address the same table — the Synth_Dexed engine settings
+that are not part of a voice:
+
+| Param | Function | Value range |
+|-------|----------|-------------|
+| 0 | engine type | 0 = MSFA, 1 = MKI, 2 = OPL (switching stops all notes, like the API) |
+| 1 | output stage (DX7 voice DAC) | 0/1 |
+| 2 | compressor | 0/1 |
+| 3 | compressor pre-gain | 0–84 → 0.0–21.0 dB in 0.25 dB (default 10.5 dB = 42; the "disabled" pre-gain marker is API-only) |
+| 4 | compressor threshold | 0–60 → 0 to −60 dBFS (default −20 dBFS = 20) |
+| 5 | compressor ratio | 10–160 → 1.0–16.0, value × 10 (default 8:1 = 80) |
+| 6 | compressor attack | 0–99 → 1–100 ms in 1 ms (default 5 ms = 4) |
+| 7 | compressor release | 0–127 → 10–1280 ms in 10 ms (default 200 ms = 19) |
+| 8 | compressor makeup gain | 0–84 → 0.0–21.0 dB in 0.25 dB |
+| 10–15 | TX81Z waveform, data operator 0–5 (OP6..OP1) | 0–7, 8 = custom table (without a table: falls back to 0) |
+| 16 | mono/poly mode | 0/1 |
+| 17 | unison voice count | 1–16 (clamped to max notes; 0 = 1) |
+| 18–33 | unison detune, slot 0–15 | 0–126 → −63…+63 cents (value − 63; the ±99 full API range is clamped here) |
+| 34 | velocity scale | 0 = off, 1 = DX7, 2 = DX7II |
+| 35 | gain | 0–127 → 0.00–1.27 (value / 100; default 1.00 = 100) |
+
+Rules:
+
+- Values are **clamped** to the documented range (never rejected);
+  unknown parameter numbers are rejected with status -17.
+- The scales are chosen so every factory default round trips exactly
+  (10.5 dB, −20 dBFS, 8:1, 5 ms, 200 ms, gain 1.0).
+- Parameter numbers 9, 36+ are reserved; parameter addresses up to 511
+  exist via the `gg` high bits, but only 0–35 are defined today and
+  only 0–127 can travel in a function state dump.
+- Python: the constants are exported as `SDEX_FUNC_*` from the
+  `_synth_dexed` module (also reachable via the `Dexed` wrapper).
 
 ---
 

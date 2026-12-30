@@ -299,15 +299,20 @@ handled DX7-conformantly; DX7II-only formats are rejected explicitly.
 | 32-voice bank dump (VBD/VMEM) | `F0 43 0n 09 20 00 <4096> <cs> F7` (4104) | **200** — validated; payload available via `getBankDump()` |
 | Parameter change (voice) | `F0 43 1n gg pp vv F7` (7) | **300+param** (0..455) — written into the voice data |
 | Parameter change (function) | `F0 43 1n 08 pp vv F7` (7, pp = 64..77) | **64..77** — applied to the controllers |
-| Dump request | `F0 43 2n 00 F7` (5) | **500** — answer with `getVoiceSysex()` |
-| SDEX voice extension | `F0 43 0n 7D 00 03 <v> <op> <rsvd> <cs> F7` (11) | **600** — operator enable applied |
+| Parameter change (SDEX function) | `F0 43 1n 0c pp vv F7` (7, group 3) | **700+param** — applied to the engine settings |
+| Dump request (VCED) | `F0 43 2n 00 F7` (5) | **500** — answer with `getVoiceSysex()` |
+| Dump request (function state) | `F0 43 2n 7D F7` (5) | **501** — answer with `getFunctionStateSysex()` |
+| SDEX voice extension v1/v2 | `F0 43 0n 7D 00 03/08 <type> <payload> <cs> F7` (11/16) | **600** — operator enable (v2: + TX81Z waveforms) applied |
+| SDEX custom wave upload | `F0 43 0n 7D 0A 02 03 <op> <1280> <cs> F7` (1290) | **610** — table uploaded, waveform 8 selected |
+| SDEX function state | `F0 43 0n 7D 00 48 04 <count> <pairs> <cs> F7` (80) | **620** — all function parameters applied |
 | DX7II formats (ACED 0x05, AMEM 0x06, performance 0x19, PMEM 0x7E) | — | **-13** — not supported |
 
 Function parameter numbers (SysEx group 2): 64 master tune (50 =
 center, -50..+49 cents), 65/66 pitch bend range/step, 67/68/69
 portamento mode/glissando/time, 70/71 mod wheel range/assign, 72/73
 foot, 74/75 breath, 76/77 aftertouch (assign bits: 1 = pitch, 2 = amp,
-4 = EG bias).
+4 = EG bias). The SDEX function parameters (group 3) are listed in
+[FORMATS.md](FORMATS.md#sdex-function-parameters).
 
 Error codes: see [Status and error codes](#status-and-error-codes).
 
@@ -321,8 +326,10 @@ small); the device number echoes the last received dump request
 | Method | Builds | Buffer size |
 |--------|--------|-------------|
 | `getVoiceSysex(buf, size)` | VCED dump of the current voice (163 bytes) | `DEXED_MIDI_SYSEX_VOICE_DUMP` |
-| `getVoiceExtraSysex(buf, size)` | SDEX voice extension (11 bytes, format 0x7d): version, operator enable byte, reserved | `DEXED_MIDI_SYSEX_VOICE_EXTRA` |
+| `getVoiceExtraSysex(buf, size)` | SDEX voice extension v2 (16 bytes, format 0x7d): operator enable byte + the 6 TX81Z waveforms | `DEXED_MIDI_SYSEX_VOICE_EXTRA` |
+| `getFunctionStateSysex(buf, size)` | SDEX function state dump (80 bytes): all 35 group 3 parameters as (param, value) pairs | `DEXED_MIDI_SYSEX_FUNCTION_STATE` |
 | `getBankSysex(voices, count, buf, size)` | 32-voice bank dump (4104 bytes) from 1..32 unpacked 156-byte voices; missing slots are zero filled | `DEXED_MIDI_SYSEX_BANK_DUMP` |
+| `setSdexFunctionParam(param, value)` / `getSdexFunctionParam(param, &value)` | apply/read one SDEX function parameter in the SysEx scale (the group 3 changes and the state dump use the same table) | — |
 
 The typical dump-request answer:
 
@@ -339,19 +346,35 @@ if (dexed.getLastSysexStatus() == 500) {
 
 ### SDEX extension blocks (Synth_Dexed private, format 0x7d)
 
-The SDEX voice extension carries data that does not fit into the
-DX7-compatible VCED layout — currently the operator enable byte
-(`data[155]`). It is versioned and extensible:
+The SDEX family carries data that does not fit into the
+DX7-compatible VCED layout. Every block shares the envelope
+`F0 43 0n 7D <byte count 14 bit> <type> <payload> <cs> F7` and is
+dispatched by its message type (a receiver that does not know the
+type rejects the block with status -15 without touching its state):
 
-- Send it **right after** `getVoiceSysex()` when the receiver is a
-  Synth_Dexed. A real DX7 ignores unknown formats silently.
+| Type | Carries | Status |
+|------|---------|--------|
+| 1 | voice extension v1: the operator enable byte (`data[155]`) | 600 |
+| 2 | voice extension v2: operator enable + the 6 TX81Z operator waveforms (global state, so it travels with the bundle) | 600 |
+| 3 | custom wave upload: one 256-point Q30 table (selects waveform 8) | 610 |
+| 4 | function state: all group 3 parameters as (param, value) pairs | 620 |
+
+- Send the voice extension **right after** `getVoiceSysex()` when the
+  receiver is a Synth_Dexed. A real DX7 ignores unknown formats
+  silently.
 - On reception it is applied immediately (status 600) and survives
-  later VCED loads (which only copy 155 bytes), so the block may arrive
-  before or after its VCED.
-- **Adding parameters later:** bump `DEXED_SDEX_VERSION` and extend the
-  payload — the 14-bit byte count allows growth (up to 16383 bytes).
-  Older receivers reject unknown versions with status -15 without
-  touching their state.
+  later VCED loads (which only copy 155 bytes), so the block may
+  arrive before or after its VCED.
+- The **SDEX function parameters** (the "group 3" parameter changes
+  and the function state dump) address the Synth_Dexed engine
+  settings that are not part of a voice: engine type, output stage,
+  compressor, TX81Z waveforms, mono, unison, velocity scale, gain —
+  see [FORMATS.md](FORMATS.md#sdex-function-parameters) for the
+  complete table with ranges and scales.
+- **Adding parameters later:** new message types and new group 3
+  parameter numbers. The 14-bit byte count allows payloads up to
+  16383 bytes; older receivers reject unknown types (status -15) and
+  unknown parameters (status -17) without touching their state.
 
 ### Bank dumps: send and receive
 
@@ -574,7 +597,8 @@ The `Dexed` wrapper (`python/synth_dexed/__init__.py`) wraps the raw
 | Method | Description |
 |--------|-------------|
 | `get_voice_sysex()` → bytes | VCED dump of the current voice (163 bytes). |
-| `get_voice_extra_sysex()` → bytes | SDEX voice extension block (11 bytes). |
+| `get_voice_extra_sysex()` → bytes | SDEX voice extension v2 block (16 bytes): operator enable + the 6 TX81Z waveforms. |
+| `get_function_state_sysex()` → bytes | SDEX function state dump (80 bytes): all group 3 parameters as (param, value) pairs — the answer to a function state dump request and itself receivable. |
 | `get_bank_sysex(voices)` → bytes | Bank dump from an `(n, 156)` uint8 array (1..32 voices). |
 | `has_bank_dump()` → bool | Was the last completed SysEx a bank dump? |
 | `get_bank_dump()` → bytes | The 4096 packed bytes of a received bank dump; clears the flag. |
@@ -631,8 +655,11 @@ SysEx voice dumps into `process_midi()`.
 | `DEXED_MIDI_SYSEX_BANK_DUMP` | 4104 | bank dump message size (`getBankSysex` buffer) |
 | `DEXED_MIDI_SYSEX_BANK_PAYLOAD` | 4096 | packed voice payload (`getBankDump` buffer) |
 | `DEXED_SDEX_FORMAT` | 0x7d | private extension format ID |
-| `DEXED_SDEX_VERSION` | 1 | SDEX layout version |
-| `CC_*` enum | 0..11 | CC dispatch table controls (`CC_MOD_WHEEL` .. `CC_ALL_NOTES_OFF`) |
+| `DEXED_SDEX_MSG_VOICE_EXT_V1` / `_V2` / `DEXED_SDEX_MSG_CUSTOM_WAVE` / `DEXED_SDEX_MSG_FUNCTION_STATE` | 1/2/3/4 | SDEX message types |
+| `DEXED_SDEX_VERSION` | 2 | the voice extension type this build emits |
+| `DEXED_MIDI_SYSEX_FUNCTION_STATE` | 80 | SDEX function state dump size (`getFunctionStateSysex` buffer) |
+| `SDEX_FUNC_*` enum | 0..35 | SDEX function parameter numbers (group 3; see [FORMATS.md](FORMATS.md#sdex-function-parameters)) |
+| `CC_*` enum | 0..13 | CC dispatch table controls (`CC_MOD_WHEEL` .. `CC_ALL_NOTES_OFF`, incl. `CC_COMPRESSOR`/`CC_OUTPUT_STAGE` on CC 12/13) |
 | `MSFA` / `MKI` / `OPL` | 0/1/2 | engine types |
 | `MIDI_VELOCITY_SCALING_OFF/DX7/DX7II` | 0/1/2 | velocity scaling modes (`setVelocityScale`) |
 | `DEXED_VOICE_OFFSET`, `DEXED_OP_*`, `DEXED_*` | — | voice data offsets/enums (155-byte VCED layout) |
@@ -644,6 +671,7 @@ SysEx voice dumps into `process_midi()`.
 | `ENGINE_MSFA` / `ENGINE_MKI` / `ENGINE_OPL` | engine types (0/1/2) |
 | `VOICE_SIZE` | 156 |
 | `CC_MOD_WHEEL` .. `CC_ALL_NOTES_OFF` | CC dispatch table controls (same values as the C++ enum) |
+| `SDEX_FUNC_ENGINE_TYPE` .. `SDEX_FUNC_GAIN` | SDEX function parameter numbers of the "group 3" parameter changes and the function state dump (same values as the C++ enum) |
 
 ---
 
@@ -659,7 +687,11 @@ result of the last completed SysEx:
 | 200 | bank bulk dump validated (`hasBankDump()` for the payload) |
 | 300..455 | voice parameter 0..155 changed |
 | 500 | dump request received — answer with `getVoiceSysex()` |
-| 600 | SDEX voice extension received (operator enable applied) |
+| 501 | function state dump request received — answer with `getFunctionStateSysex()` |
+| 600 | SDEX voice extension received (operator enable, v2 also the waveforms) |
+| 610 | SDEX custom wave table uploaded |
+| 620 | SDEX function state applied |
+| 700..735 | SDEX function parameter 0..35 changed (group 3) |
 | -1 | SysEx end byte (0xf7) not detected |
 | -2 | vendor is not Yamaha (0x43) |
 | -3 | not a SysEx parameter change |
@@ -673,9 +705,10 @@ result of the last completed SysEx:
 | -11 | unknown SysEx message |
 | -12 | message longer than `DEXED_MIDI_SYSEX_MAX` (discarded, `processMidi` only) |
 | -13 | DX7II-only format (ACED/AMEM/PMEM/performance) — not supported |
-| -14 | dump request for an unsupported format (only VCED is dumped) |
-| -15 | unknown SDEX extension block (length or version) |
-| -16 | checksum error in an SDEX extension block |
+| -14 | dump request for an unsupported format (VCED and the SDEX function state are dumped) |
+| -15 | unknown SDEX message (type, length or operator) |
+| -16 | checksum error in an SDEX message |
+| -17 | unknown SDEX function parameter (group 3 / function state dump) |
 
 ---
 

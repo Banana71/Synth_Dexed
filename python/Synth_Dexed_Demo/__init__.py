@@ -21,6 +21,8 @@ from ._synth_dexed import (
     CC_SUSTAIN,
     CC_PORTAMENTO_MODE,
     CC_SOSTENUTO,
+    CC_COMPRESSOR,
+    CC_OUTPUT_STAGE,
     CC_FILTER_CUTOFF,
     CC_FILTER_RESONANCE,
     CC_ALL_SOUND_OFF,
@@ -56,6 +58,8 @@ __all__ = [
     "CC_SUSTAIN",
     "CC_PORTAMENTO_MODE",
     "CC_SOSTENUTO",
+    "CC_COMPRESSOR",
+    "CC_OUTPUT_STAGE",
     "CC_FILTER_CUTOFF",
     "CC_FILTER_RESONANCE",
     "CC_ALL_SOUND_OFF",
@@ -131,17 +135,30 @@ class Dexed:
         return bytes(self._synth.get_voice_sysex())
 
     def get_voice_extra_sysex(self) -> bytes:
-        """Build the SDEX voice extension block (11 bytes, format 0x7d)
-        of the current voice.
+        """Build the SDEX voice extension block (16 bytes, format 0x7d,
+        message type 2) of the current voice.
 
-        It carries the operator enable byte (``data[155]``), the one
-        per-voice datum that does not fit into the 155 byte VCED layout.
-        Send it right after :meth:`get_voice_sysex` when the receiver is
-        a Synth_Dexed (a real DX7 ignores it); a received block is
-        applied immediately (``get_last_sysex_status() == 600``) and
-        survives later VCED loads.
+        It carries the operator enable byte (``data[155]``) and the TX81Z
+        waveform of every operator (global state that survives voice
+        loads, so it travels with the bundle). Send it right after
+        :meth:`get_voice_sysex` when the receiver is a Synth_Dexed (a
+        real DX7 ignores it); a received block is applied immediately
+        (``get_last_sysex_status() == 600``).
         """
         return bytes(self._synth.get_voice_extra_sysex())
+
+    def get_function_state_sysex(self) -> bytes:
+        """Build the complete SDEX function state dump (message type 4,
+        35 parameters as (param, value) pairs).
+
+        The answer to a function state dump request
+        (``F0 43 2n 7D F7``, ``get_last_sysex_status() == 501``) and
+        itself a receivable message (status 620): mirrors the engine
+        state of the "group 3" parameter changes (engine type, output
+        stage, compressor, TX81Z waveforms, mono, unison, velocity
+        scale, gain). See docs/FORMATS.md for the parameter table.
+        """
+        return bytes(self._synth.get_function_state_sysex())
 
     def get_bank_sysex(self, voices) -> bytes:
         """Build a complete DX7 32-voice bank bulk dump (VBD/VMEM, 4104

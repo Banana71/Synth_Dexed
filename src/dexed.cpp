@@ -104,6 +104,10 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
 
   used_notes=max_notes;
   setMonoMode(false);
+  // all 16 detune slots: setUnison() only fills the slots of the
+  // current voice count, the rest must not carry garbage (the SDEX
+  // function state dump reads every slot)
+  memset(unison_detune, 0, sizeof(unison_detune));
   setUnison(1);
   loadInitVoice();
   // the operator enable byte is not part of the 155 byte VCED data
@@ -129,6 +133,8 @@ Dexed::Dexed(uint8_t maxnotes, uint32_t rate)
   cc_map[CC_SUSTAIN] = 64;
   cc_map[CC_PORTAMENTO_MODE] = 65;
   cc_map[CC_SOSTENUTO] = 66;
+  cc_map[CC_COMPRESSOR] = 12;     // effect controller 1
+  cc_map[CC_OUTPUT_STAGE] = 13; // effect controller 2
   cc_map[CC_FILTER_CUTOFF] = 74;
   cc_map[CC_FILTER_RESONANCE] = 71;
   cc_map[CC_ALL_SOUND_OFF] = 120;
@@ -1169,14 +1175,21 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
         -12:    (processMidi) message longer than DEXED_MIDI_SYSEX_MAX.
         -13:    DX7II-only format (ACED/AMEM/PMEM), not supported.
         -14:    Dump request for an unsupported format (only VCED is dumped).
-        -15:    Unknown SDEX extension block (length or version).
+        -15:    Unknown SDEX message (type, length or operator).
         -16:    Checksum error for SDEX block.
+        -17:    Unknown SDEX function parameter (group 3).
 	64-77:  Function parameter changed.
 	100:    Voice loaded.
 	200:    Bank loaded (payload available via getBankDump()).
 	300-455: Voice parameter changed.
 	500:    Dump request (VCED) received, answer with getVoiceSysex().
-	600:    SDEX voice extension received (operator enable applied).
+	501:    Function state dump request received, answer with
+	        getFunctionStateSysex().
+	600:    SDEX voice extension received (operator enable and
+	        waveforms applied).
+	610:    SDEX custom wave table uploaded.
+	620:    SDEX function state applied.
+	700-735: SDEX function parameter changed (group 3).
 */
 {
   int32_t bulk_checksum_calc = 0;
@@ -1202,12 +1215,124 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
   if ( format == 0x05 || format == 0x06 || format == 0x19 || format == 0x7e )
     return(-13);
 
+  // SDEX family (format 0x7d, bulk dump direction): every block is
+  // F0 43 0n 7D <byte count 14 bit> <type> <payload...> <cs> F7,
+  // dispatched by the byte count and the message type byte. A
+  // receiver that does not know the type rejects the block (-15)
+  // without touching its state.
+  if (sub_status == 0 && format == DEXED_SDEX_FORMAT)
+  {
+    if (len < 9) // at least type + 1 payload byte + checksum + F7
+      return(-15);
+
+    const uint16_t byte_count = ((sysex[4] & 0x7f) << 7) | (sysex[5] & 0x7f);
+    if (byte_count < 2 || (uint16_t)len != byte_count + 8)
+      return(-15);
+
+    // checksum over the type and payload bytes
+    int32_t sdex_checksum_calc = 0;
+    for (uint16_t i = 0; i < byte_count; i++)
+      sdex_checksum_calc -= sysex[6 + i];
+    sdex_checksum_calc &= 0x7f;
+    if (sdex_checksum_calc != bulk_checksum)
+      return(-16);
+
+    switch (sysex[6] & 0x7f) // message type
+    {
+      case DEXED_SDEX_MSG_VOICE_EXT_V1:
+        // F0 43 0n 7D 00 03 01 <op_enable> <rsvd> <cs> F7 (the original
+        // block): the operator enable is the only per-voice datum
+        // outside the 155 byte VCED layout; it survives a later VCED
+        // load, because loadVoiceParameters() only copies those 155
+        // bytes
+        if (byte_count != 3)
+          return(-15);
+        data[155] = sysex[7] & 0x3f;
+        doRefreshVoice();
+        return(600);
+
+      case DEXED_SDEX_MSG_VOICE_EXT_V2:
+        // + the TX81Z waveform of every operator (global state that
+        // survives voice loads, so it travels with the bundle; data op
+        // order OP6..OP1 like the operator enable bits). Waveform 8
+        // without an uploaded table falls back to 0, like the API.
+        if (byte_count != 8)
+          return(-15);
+        data[155] = sysex[7] & 0x3f;
+        for (uint8_t op = 0; op < 6; op++)
+          setWaveform(op, sysex[8 + op] & 0x3f);
+        doRefreshVoice();
+        return(600);
+
+      case DEXED_SDEX_MSG_CUSTOM_WAVE:
+        // <operator 0-5 (OP6..OP1)> + 256 points x 5 bytes: the int32
+        // Q30 table sample split into little endian 7-bit groups,
+        // value = b0 | b1<<7 | b2<<14 | b3<<21 | b4<<28 (b4 low 4 bit).
+        // Applied immediately (and selects waveform 8), like
+        // setCustomWave()
+        if (byte_count != 2 + 256 * 5)
+          return(-15);
+        if ((sysex[7] & 0x7f) >= 6)
+          return(-15);
+        {
+          // transient decode buffer: processMidi() is single threaded
+          // per instance, and setCustomWave() copies the table
+          static int32_t wave_table[256];
+          for (uint16_t p = 0; p < 256; p++)
+          {
+            const uint8_t* b = sysex + 8 + p * 5;
+            wave_table[p] = (int32_t)(b[0] & 0x7f)
+                          | ((int32_t)(b[1] & 0x7f) << 7)
+                          | ((int32_t)(b[2] & 0x7f) << 14)
+                          | ((int32_t)(b[3] & 0x7f) << 21)
+                          | ((int32_t)(b[4] & 0x0f) << 28);
+          }
+          setCustomWave(sysex[7] & 0x7f, wave_table);
+        }
+        return(610);
+
+      case DEXED_SDEX_MSG_FUNCTION_STATE:
+        // <count> + count x (param, value): applies every parameter
+        // like a group 3 change; one unknown parameter rejects the
+        // whole block (-17, nothing is applied)
+        if (byte_count < 4 || ((byte_count - 2) & 1) != 0)
+          return(-15);
+        {
+          const uint8_t count = sysex[7] & 0x7f;
+          if (byte_count != 2 + (uint16_t)count * 2)
+            return(-15);
+          for (uint8_t p = 0; p < count; p++)
+          {
+            // the dump carries parameters 0-127 (the group 3 address
+            // space beyond 127 is parameter change only)
+            const uint16_t param = sysex[8 + p * 2] & 0x7f;
+            const uint8_t value = sysex[9 + p * 2] & 0x7f;
+            if (!setSdexFunctionParam(param, value))
+              return(-17);
+          }
+          ControllersRefresh();
+        }
+        return(620);
+
+      default:
+        return(-15);
+    }
+  }
+
   // Decode SYSEX by means of length
   switch (len)
   {
     case 5: // dump request: F0 43 2n ff F7
       if (sub_status != 2)
         return(-11);
+
+      if (format == DEXED_SDEX_FORMAT)
+      {
+        // function state dump request: answer with
+        // getFunctionStateSysex()
+        sysex_dump_device = sysex[2] & 0x0f;
+        return(501);
+      }
 
       if (format != 0) // only the 1-voice (VCED) request is answered
         return(-14);
@@ -1220,7 +1345,7 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
       if (sub_status != 1)
         return(-3);
 
-      if ( ((sysex[3] & 0x7c) >> 2) != 0 && ((sysex[3] & 0x7c) >> 2) != 2 )
+      if ( ((sysex[3] & 0x7c) >> 2) != 0 && ((sysex[3] & 0x7c) >> 2) != 2 && ((sysex[3] & 0x7c) >> 2) != 3 )
         return(-3);
 
       if ((sysex[3] & 0x7c) >> 2 == 0) // Voice parameter
@@ -1228,6 +1353,17 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
         setVoiceDataElement((sysex[4] & 0x7f) + ((sysex[3] & 0x03) * 128), sysex[5]);
 	doRefreshVoice();
 	return((sysex[4] & 0x7f) + ((sysex[3] & 0x03) * 128)+300);
+      }
+      else if ((sysex[3] & 0x7c) >> 2 == 3) // SDEX function parameter
+      {
+        // group 3: Synth_Dexed private functions (see
+        // DexedSdexFunctionParams / docs/FORMATS.md); unknown parameters
+        // are rejected without touching anything
+        const uint16_t param = ((sysex[3] & 0x03) << 7) | (sysex[4] & 0x7f);
+        if (!setSdexFunctionParam(param, sysex[5] & 0x7f))
+          return(-17);
+        ControllersRefresh();
+        return(700 + param);
       }
       else if ((sysex[3] & 0x7c) >> 2 == 2) // Function parameter
       {
@@ -1334,30 +1470,147 @@ int16_t Dexed::checkSystemExclusive(const uint8_t* sysex, const uint16_t len)
       midi_bank_dump = true; // payload available via getBankDump()
       return(200);
       break;
-    case 11: // SDEX voice extension: F0 43 0n 7D 00 03 <v> <op> <rsvd> <cs> F7
-      if (sub_status != 0 || format != DEXED_SDEX_FORMAT)
-        return(-11);
-
-      if ( ((sysex[4] << 7) | sysex[5]) != 3 || sysex[6] != DEXED_SDEX_VERSION )
-        return(-15); // unknown block layout: no parameter is touched
-
-      bulk_checksum_calc = 0;
-      for (uint8_t i = 0; i < 3 ; i++)
-        bulk_checksum_calc -= sysex[i + 6];
-      bulk_checksum_calc &= 0x7f;
-
-      if (bulk_checksum_calc != bulk_checksum)
-        return(-16);
-
-      // the operator enable is the only per-voice datum outside the
-      // 155 byte VCED layout; it survives a later VCED load, because
-      // loadVoiceParameters() only copies those 155 bytes
-      data[155] = sysex[7] & 0x3f;
-      doRefreshVoice();
-      return(600);
-      break;
     default:
       return(-11);
+  }
+}
+
+// ---------------------------------------------------------------------
+// SDEX function parameters: the "group 3" parameter changes and the
+// function state dump address this table (see docs/FORMATS.md)
+// ---------------------------------------------------------------------
+
+bool Dexed::setSdexFunctionParam(uint16_t param, uint8_t value)
+{
+  switch (param)
+  {
+    case SDEX_FUNC_ENGINE_TYPE:
+      setEngineType(constrain(value, 0, 2));
+      return (true);
+    case SDEX_FUNC_OUTPUT_STAGE:
+      setOutputStage(value != 0);
+      return (true);
+    case SDEX_FUNC_COMPRESSOR:
+      setCompressor(value != 0);
+      return (true);
+    case SDEX_FUNC_COMP_PRE_GAIN:
+      setCompressorPreGain_dB(constrain(value, 0, 84) * 0.25f);
+      return (true);
+    case SDEX_FUNC_COMP_THRESHOLD:
+      setCompressorThresh_dBFS(-(float)constrain(value, 0, 60));
+      return (true);
+    case SDEX_FUNC_COMP_RATIO:
+      setCompressionRatio(constrain(value, 10, 160) / 10.0f);
+      return (true);
+    case SDEX_FUNC_COMP_ATTACK:
+      setCompressorAttack_sec((constrain(value, 0, 99) + 1) / 1000.0f);
+      return (true);
+    case SDEX_FUNC_COMP_RELEASE:
+      setCompressorRelease_sec((value + 1) * 0.01f);
+      return (true);
+    case SDEX_FUNC_COMP_MAKEUP:
+      setCompressorMakeupGain_dB(constrain(value, 0, 84) * 0.25f);
+      return (true);
+    case SDEX_FUNC_MONO:
+      setMonoMode(value != 0);
+      return (true);
+    case SDEX_FUNC_UNISON_VOICES:
+      setUnison(constrain(value, 1, 16));
+      return (true);
+    case SDEX_FUNC_VELOCITY_SCALE:
+      setVelocityScale((uint8_t)constrain(value, 0, 2));
+      return (true);
+    case SDEX_FUNC_GAIN:
+      setGain(value / 100.0f);
+      return (true);
+    default:
+      if (param >= SDEX_FUNC_WAVEFORM_OP && param < SDEX_FUNC_WAVEFORM_OP + 6)
+      {
+        setWaveform(param - SDEX_FUNC_WAVEFORM_OP, constrain(value, 0, WAVEFORM_CUSTOM));
+        return (true);
+      }
+      if (param >= SDEX_FUNC_UNISON_DETUNE && param < SDEX_FUNC_UNISON_DETUNE + 16)
+      {
+        setUnisonDetune(param - SDEX_FUNC_UNISON_DETUNE,
+                        constrain(value, 0, 126) - 63);
+        return (true);
+      }
+      return (false);
+  }
+}
+
+bool Dexed::getSdexFunctionParam(uint16_t param, uint8_t* value)
+{
+  if (value == nullptr)
+    return (false);
+
+  switch (param)
+  {
+    case SDEX_FUNC_ENGINE_TYPE:
+      *value = getEngineType();
+      return (true);
+    case SDEX_FUNC_OUTPUT_STAGE:
+      *value = getOutputStage() ? 1 : 0;
+      return (true);
+    case SDEX_FUNC_COMPRESSOR:
+      *value = getCompressor() ? 1 : 0;
+      return (true);
+    case SDEX_FUNC_COMP_PRE_GAIN:
+      // a disabled pre-gain (the -128 dB log2 marker) is not
+      // representable on the wire: it reads back as 0 dB
+      *value = (uint8_t)lroundf(constrain(getCompressorPreGain_dB(), 0.0f, 21.0f) / 0.25f);
+      return (true);
+    case SDEX_FUNC_COMP_THRESHOLD:
+      *value = (uint8_t)lroundf(-constrain(getCompressorThresh_dBFS(), -60.0f, 0.0f));
+      return (true);
+    case SDEX_FUNC_COMP_RATIO:
+      *value = (uint8_t)lroundf(constrain(getCompressionRatio(), 1.0f, 16.0f) * 10.0f);
+      return (true);
+    case SDEX_FUNC_COMP_ATTACK:
+      *value = (uint8_t)lroundf(constrain(getCompressorAttack_sec(), 0.001f, 0.1f) * 1000.0f) - 1;
+      return (true);
+    case SDEX_FUNC_COMP_RELEASE:
+      *value = (uint8_t)lroundf(constrain(getCompressorRelease_sec(), 0.01f, 1.28f) * 100.0f) - 1;
+      return (true);
+    case SDEX_FUNC_COMP_MAKEUP:
+      *value = (uint8_t)lroundf(constrain(getCompressorMakeupGain_dB(), 0.0f, 21.0f) / 0.25f);
+      return (true);
+    case SDEX_FUNC_MONO:
+      *value = getMonoMode() ? 1 : 0;
+      return (true);
+    case SDEX_FUNC_UNISON_VOICES:
+      *value = getUnison();
+      return (true);
+    case SDEX_FUNC_VELOCITY_SCALE:
+    {
+      // the setter stores the mode as its offset/max pair
+      uint8_t offset, max;
+      getVelocityScale(&offset, &max);
+      if (offset == 16 && max == 109)
+        *value = MIDI_VELOCITY_SCALING_DX7;
+      else if (offset == 6 && max == 119)
+        *value = MIDI_VELOCITY_SCALING_DX7II;
+      else
+        *value = MIDI_VELOCITY_SCALING_OFF;
+      return (true);
+    }
+    case SDEX_FUNC_GAIN:
+      *value = (uint8_t)lroundf(constrain(getGain(), 0.0f, 1.27f) * 100.0f);
+      return (true);
+    default:
+      if (param >= SDEX_FUNC_WAVEFORM_OP && param < SDEX_FUNC_WAVEFORM_OP + 6)
+      {
+        *value = getWaveform(param - SDEX_FUNC_WAVEFORM_OP);
+        return (true);
+      }
+      if (param >= SDEX_FUNC_UNISON_DETUNE && param < SDEX_FUNC_UNISON_DETUNE + 16)
+      {
+        // the wire carries -63..+63 (the full +/-99 API range is
+        // clamped here, and stale slots beyond the unison count read 0)
+        *value = (uint8_t)(constrain((int)getUnisonDetune(param - SDEX_FUNC_UNISON_DETUNE), -63, 63) + 63);
+        return (true);
+      }
+      return (false);
   }
 }
 
@@ -1397,24 +1650,83 @@ int16_t Dexed::getVoiceExtraSysex(uint8_t* buffer, uint16_t size)
     return(-1);
 
   uint16_t i = 0;
-  uint8_t payload[3];
+  uint8_t payload[8];
   uint8_t checksum = 0;
 
-  payload[0] = DEXED_SDEX_VERSION;
+  // SDEX voice extension v2: the operator enable plus the TX81Z
+  // waveform of every operator (global state that survives voice
+  // loads, so it travels with the bundle). Receivers that only know
+  // the v1 block reject this message (-15) without touching anything.
+  payload[0] = DEXED_SDEX_MSG_VOICE_EXT_V2;
   payload[1] = data[155] & 0x3f; // operator enable, 6 bit on the wire
-  payload[2] = 0x00;             // reserved
+  for (uint8_t op = 0; op < 6; op++)                 // data op order:
+    payload[2 + op] = op_waveform_[op] & 0x3f;        // OP6 .. OP1
 
   buffer[i++] = 0xf0;
   buffer[i++] = 0x43;
   buffer[i++] = 0x00 | (sysex_dump_device & 0x0f);
   buffer[i++] = DEXED_SDEX_FORMAT;
-  buffer[i++] = 0x00;            // byte count 3 as 7-bit MSB/LSB pair
-  buffer[i++] = 0x03;
-  for (uint8_t v = 0; v < 3; v++)
+  buffer[i++] = 0x00;            // byte count 8 as 7-bit MSB/LSB pair
+  buffer[i++] = 0x08;
+  for (uint8_t v = 0; v < 8; v++)
   {
     buffer[i] = payload[v];
     checksum -= payload[v];
     i++;
+  }
+  buffer[i++] = checksum & 0x7f;
+  buffer[i++] = 0xf7;
+
+  return (i);
+}
+
+int16_t Dexed::getFunctionStateSysex(uint8_t* buffer, uint16_t size)
+{
+  if ( buffer == NULL || size < DEXED_MIDI_SYSEX_FUNCTION_STATE )
+    return(-1);
+
+  // the full table in ascending parameter order
+  static const uint16_t params[] = {
+      SDEX_FUNC_ENGINE_TYPE,  SDEX_FUNC_OUTPUT_STAGE, SDEX_FUNC_COMPRESSOR,
+      SDEX_FUNC_COMP_PRE_GAIN, SDEX_FUNC_COMP_THRESHOLD,
+      SDEX_FUNC_COMP_RATIO,  SDEX_FUNC_COMP_ATTACK, SDEX_FUNC_COMP_RELEASE,
+      SDEX_FUNC_COMP_MAKEUP,
+      SDEX_FUNC_WAVEFORM_OP + 0, SDEX_FUNC_WAVEFORM_OP + 1,
+      SDEX_FUNC_WAVEFORM_OP + 2, SDEX_FUNC_WAVEFORM_OP + 3,
+      SDEX_FUNC_WAVEFORM_OP + 4, SDEX_FUNC_WAVEFORM_OP + 5,
+      SDEX_FUNC_MONO,        SDEX_FUNC_UNISON_VOICES,
+      SDEX_FUNC_UNISON_DETUNE + 0,  SDEX_FUNC_UNISON_DETUNE + 1,
+      SDEX_FUNC_UNISON_DETUNE + 2,  SDEX_FUNC_UNISON_DETUNE + 3,
+      SDEX_FUNC_UNISON_DETUNE + 4,  SDEX_FUNC_UNISON_DETUNE + 5,
+      SDEX_FUNC_UNISON_DETUNE + 6,  SDEX_FUNC_UNISON_DETUNE + 7,
+      SDEX_FUNC_UNISON_DETUNE + 8,  SDEX_FUNC_UNISON_DETUNE + 9,
+      SDEX_FUNC_UNISON_DETUNE + 10, SDEX_FUNC_UNISON_DETUNE + 11,
+      SDEX_FUNC_UNISON_DETUNE + 12, SDEX_FUNC_UNISON_DETUNE + 13,
+      SDEX_FUNC_UNISON_DETUNE + 14, SDEX_FUNC_UNISON_DETUNE + 15,
+      SDEX_FUNC_VELOCITY_SCALE, SDEX_FUNC_GAIN};
+  const uint8_t count = sizeof(params) / sizeof(params[0]);
+
+  uint16_t i = 0;
+  uint8_t checksum = 0;
+
+  buffer[i++] = 0xf0;
+  buffer[i++] = 0x43;
+  buffer[i++] = 0x00 | (sysex_dump_device & 0x0f);
+  buffer[i++] = DEXED_SDEX_FORMAT;
+  buffer[i++] = 0x00;            // byte count 72 as 7-bit MSB/LSB pair
+  buffer[i++] = 72;
+  buffer[i] = DEXED_SDEX_MSG_FUNCTION_STATE;
+  checksum -= buffer[i++];
+  buffer[i] = count;
+  checksum -= buffer[i++];
+  for (uint8_t p = 0; p < count; p++)
+  {
+    uint8_t value = 0;
+    getSdexFunctionParam(params[p], &value);
+    buffer[i] = (uint8_t)(params[p] & 0x7f);
+    checksum -= buffer[i++];
+    buffer[i] = value;
+    checksum -= buffer[i++];
   }
   buffer[i++] = checksum & 0x7f;
   buffer[i++] = 0xf7;
@@ -1752,6 +2064,14 @@ void Dexed::processMidiControlChange(uint8_t cc, uint8_t value)
 
       case CC_SOSTENUTO: // sostenuto pedal
         setSostenuto(value >= 64);
+        break;
+
+      case CC_COMPRESSOR: // Q24 compressor on/off
+        setCompressor(value >= 64);
+        break;
+
+      case CC_OUTPUT_STAGE: // DX7 voice DAC quantization on/off
+        setOutputStage(value >= 64);
         break;
 
       case CC_FILTER_CUTOFF: // Q24 lowpass cutoff (0 = closed .. 127 = open)
