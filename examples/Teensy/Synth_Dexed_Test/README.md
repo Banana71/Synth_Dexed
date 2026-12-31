@@ -20,5 +20,5 @@ Teensy 3.5/3.6 are too tight, this suite targets the Teensy 4.x.
 cd examples/Teensy/Synth_Dexed_Test
 pio run -e teensy41            # or teensy40
 pio run -e teensy41 -t upload
-pio device monitor             # the PASS/FAIL list
+sleep 1 && pio device monitor             # the PASS/FAIL list
 ```

@@ -83,6 +83,14 @@ void setup()
 {
   Serial.begin(115200);
 
+  // wait for the console to attach (like the other platform demos):
+  // 'pio run -t upload && pio device monitor' resets the board before
+  // the monitor has opened the port. Bounded, so the demo also runs
+  // without a terminal
+  uint32_t t0 = millis();
+  while (!Serial && millis() - t0 < 5000)
+    delay(10);
+
   AudioMemory(40);
 
   sgtl5000_1.enable();

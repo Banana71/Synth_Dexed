@@ -23,7 +23,15 @@
 
 void setup() {
   Serial.begin(115200);
-  delay(1500);  // let the USB CDC console attach
+
+  // wait for the console to attach: 'pio run -t upload && pio device
+  // monitor' resets the board before the monitor has opened the port,
+  // and without this the suite output is gone. Serial turns true as
+  // soon as the host opens the port; the timeout keeps the suite
+  // running without a terminal, too
+  uint32_t t0 = millis();
+  while (!Serial && millis() - t0 < 5000)
+    delay(10);
 
   runSynthDexedTests();
 }
