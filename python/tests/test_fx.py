@@ -74,9 +74,11 @@ def test_default_compressor_parameters():
 
 
 def test_compressor_limiter_loudness(synth):
-    """full velocity wall: the pre-gain lifts the peaks just under full
-    scale (limiting only barely reached there, no saturation) - far
-    louder than the raw engine mix."""
+    """full velocity wall: the limiter keeps the wall loud and loud below
+    the ceiling (no saturation). The pre-gain's lift shows on quiet
+    playing instead - the phase transfer of the scored voice stealing
+    keeps the wall onset below the raw phase-coherent peak, so the wall
+    itself is not a lift reference."""
     synth.set_max_notes(16)
     for p in range(36, 84):  # C2..E7, 16 notes
         synth.keydown(p, 127)
@@ -94,11 +96,20 @@ def test_compressor_limiter_loudness(synth):
     for p in range(36, 84):
         synth.keyup(p)
 
+    # the pre-gain lifts quiet playing far above its raw level
+    synth.set_compressor(True)
+    synth.keydown(60, 40)
+    quiet_fx = peak(render_seconds(synth, 0.5))
+    synth.keyup(60)
+    render_seconds(synth, 0.3)
+    synth.set_compressor(False)
+    synth.keydown(60, 40)
+    quiet_raw = peak(render_seconds(synth, 0.5))
+    synth.keyup(60)
+
     print(f"  peak with defaults {loud:.0f}, raw engine {raw:.0f}, saturated {sat}")
-    # the phase retention of the scored voice stealing (no oscillator
-    # reset when a ringing slot is reused) lowers the wall peak a bit
-    # compared to a full 16 phase-zeroed start
-    assert 17000.0 < loud <= 32700.0   # lifted close to, not into, full scale
+    print(f"  vel 40 note with defaults {quiet_fx:.0f}, raw {quiet_raw:.0f}")
+    assert 16000.0 < loud <= 32700.0   # limited loud, below the ceiling
     assert sat == 0                    # the ceiling is never hammered
     assert raw < 21000.0               # raw DX7 level sits far below
-    assert loud > 1.05 * raw           # the pre-gain lifts clearly above the raw mix
+    assert quiet_fx > 1.5 * quiet_raw  # the pre-gain lifts quiet playing

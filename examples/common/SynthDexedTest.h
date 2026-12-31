@@ -1350,9 +1350,27 @@ static void testSdexFunctions(void) {
   sdexParamMessage(9, 5, msg);
   synth.processMidi(msg, 7);
   expectEq(synth.getLastSysexStatus(), -17, "unknown function param (-17)");
-  sdexParamMessage(36, 5, msg);
+  sdexParamMessage(39, 5, msg);
   synth.processMidi(msg, 7);
   expectEq(synth.getLastSysexStatus(), -17, "param beyond the table (-17)");
+
+  // the pitch bend range and mono priority params added later
+  freshSynth();
+  sdexParamMessage(SDEX_FUNC_PB_RANGE_UP, 7, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getLastSysexStatus(), 700 + SDEX_FUNC_PB_RANGE_UP,
+           "pitch bend range up param status 736");
+  expectEq(synth.getPitchbendRangeUp(), 7, "pitch bend range up param set");
+  sdexParamMessage(SDEX_FUNC_PB_RANGE_DN, 3, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getLastSysexStatus(), 700 + SDEX_FUNC_PB_RANGE_DN,
+           "pitch bend range dn param status 737");
+  expectEq(synth.getPitchbendRangeDn(), 3, "pitch bend range dn param set");
+  sdexParamMessage(SDEX_FUNC_MONO_PRIORITY, 2, msg);
+  synth.processMidi(msg, 7);
+  expectEq(synth.getLastSysexStatus(), 700 + SDEX_FUNC_MONO_PRIORITY,
+           "mono priority param status 738");
+  expectEq(synth.getMonoPriority(), 2, "mono priority param set");
 
   // ---- function state dump: request, answer, round trip ----
   freshSynth();
@@ -1371,9 +1389,9 @@ static void testSdexFunctions(void) {
   static uint8_t state[DEXED_MIDI_SYSEX_FUNCTION_STATE];
   int16_t stateLen = synth.getFunctionStateSysex(state, sizeof(state));
   expectEq(stateLen, DEXED_MIDI_SYSEX_FUNCTION_STATE,
-           "function state dump length 80");
-  expect(state[6] == 4 && state[7] == 35,
-         "function state dump: type 4, 35 parameters");
+           "function state dump length 86");
+  expect(state[6] == 4 && state[7] == 38,
+         "function state dump: type 4, 38 parameters");
 
   // feed the dump into a fresh instance: the state mirrors
   freshSynth();
@@ -1615,17 +1633,51 @@ static void testFx(void) {
   for (uint8_t p = 36; p < 84; p++)
     fx->keyup(p);
 
+  // the pre-gain lifts quiet playing far above its raw level - the
+  // limiter only curbs loud material like the wall above (the phase
+  // transfer of the scored voice stealing keeps the wall onset below
+  // the raw phase-coherent peak, so the wall itself is not a lift
+  // reference)
+  fx->keydown(60, 40);
+  n = 0;
+  while (n < TEST_BUF_SAMPLES) {
+    uint16_t c = (TEST_BUF_SAMPLES - n > CHUNK) ? CHUNK
+                                                : (uint16_t)(TEST_BUF_SAMPLES - n);
+    fx->getSamples(testBuf + n, c);
+    n += c;
+  }
+  float quietFx = peakOf(testBuf, n);
+  fx->keyup(60);
+  for (int i = 0; i < 103; i++)  // 0.3 s settle
+    fx->getSamples(refresh, CHUNK);
+  fx->setCompressor(false);
+  fx->keydown(60, 40);
+  n = 0;
+  while (n < TEST_BUF_SAMPLES) {
+    uint16_t c = (TEST_BUF_SAMPLES - n > CHUNK) ? CHUNK
+                                                : (uint16_t)(TEST_BUF_SAMPLES - n);
+    fx->getSamples(testBuf + n, c);
+    n += c;
+  }
+  float quietRaw = peakOf(testBuf, n);
+  fx->keyup(60);
+
   Serial.print("        wall peak with fx ");
   Serial.print(loudPeak, 0);
   Serial.print(", raw ");
   Serial.print(rawPeak, 0);
   Serial.print(", saturated ");
   Serial.println(sat);
+  Serial.print("        vel 40 note with fx ");
+  Serial.print(quietFx, 0);
+  Serial.print(", raw ");
+  Serial.println(quietRaw, 0);
 
-  expect(loudPeak > 18000.0f && loudPeak <= 32700.0f,
-         "wall lifted close to, not into, full scale");
+  expect(loudPeak > 16000.0f && loudPeak <= 32700.0f,
+         "wall limited loud, below the ceiling");
   expectEq(sat, 0, "ceiling never hammered");
-  expect(loudPeak > 1.05f * rawPeak, "fx lift clearly above the raw mix");
+  expect(quietFx > 1.5f * quietRaw,
+         "pre-gain lifts quiet playing above the raw level");
 }
 
 // ---------------------------------------------------------------------

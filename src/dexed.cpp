@@ -597,7 +597,10 @@ void Dexed::setMonoMode(bool mode) {
 }
 
 void Dexed::setMonoPriority(uint8_t priority) {
-  mono_priority = constrain(priority, MONO_PRIORITY_LOW, MONO_PRIORITY_LAST);
+  // the enum bounds are cast: constrain() mixes enumerated and
+  // non-enumerated types in its conditional expression (-Wextra)
+  mono_priority = constrain(priority, (uint8_t)MONO_PRIORITY_LOW,
+                            (uint8_t)MONO_PRIORITY_LAST);
 }
 
 uint8_t Dexed::getMonoPriority(void) {
@@ -1598,7 +1601,8 @@ bool Dexed::setSdexFunctionParam(uint16_t param, uint8_t value)
       controllers.values_[kControllerPitchRangeDn] = constrain(value, 0, 12);
       return (true);
     case SDEX_FUNC_MONO_PRIORITY:
-      setMonoPriority(constrain(value, MONO_PRIORITY_LOW, MONO_PRIORITY_LAST));
+      setMonoPriority(constrain(value, (uint8_t)MONO_PRIORITY_LOW,
+                                (uint8_t)MONO_PRIORITY_LAST));
       return (true);
     default:
       if (param >= SDEX_FUNC_WAVEFORM_OP && param < SDEX_FUNC_WAVEFORM_OP + 6)
