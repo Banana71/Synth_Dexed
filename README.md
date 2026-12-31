@@ -36,7 +36,7 @@ MicroDexed is licensed on the GPL v3. The msfa component (acronym for music synt
 - Teensy 3.5/3.6/4.x with an audio shield (SGTL5000)
 - MiniDexed (Raspberry Pi bare metal based on Circle)
 - MicroDexed-Touch
-- Comming soon (?): ESP32, DAISY DSP
+- Working on: Teensy, Raspberry Pi/Pico(1/2), ESP32, DAISY Seed (untested)
 
 ### Arduino IDE
 
